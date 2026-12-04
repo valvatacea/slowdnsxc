@@ -21,37 +21,42 @@ jobs:
 
       - name: Build server and client (linux/amd64 multiple CPU variants)
         run: |
-          for variant in v1 v2 v3; do
-            GOOS=linux GOARCH=amd64 GOAMD64=${variant} go build -o slowdnsxc-server-amd64-${variant} ./dnstt-server/
-            GOOS=linux GOARCH=amd64 GOAMD64=${variant} go build -o slowdnsxc-client-amd64-${variant} ./dnstt-client/
-          done
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server-linux-amd64-v1-baseline ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-client-linux-amd64-v1-baseline ./dnstt-client/
+          GOOS=linux GOARCH=amd64 GOAMD64=v2 go build -o slowdnsxc-server-linux-amd64-v2-avx2 ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v2 go build -o slowdnsxc-client-linux-amd64-v2-avx2 ./dnstt-client/
+          GOOS=linux GOARCH=amd64 GOAMD64=v3 go build -o slowdnsxc-server-linux-amd64-v3-avx512 ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v3 go build -o slowdnsxc-client-linux-amd64-v3-avx512 ./dnstt-client/
 
       - name: Compress builds
         run: |
-          for variant in v1 v2 v3; do
-            tar -czf slowdnsxc-server-linux-amd64-${variant}.tar.gz slowdnsxc-server-amd64-${variant}
-            tar -czf slowdnsxc-client-linux-amd64-${variant}.tar.gz slowdnsxc-client-amd64-${variant}
-          done
+          tar -czf slowdnsxc-server-linux-amd64-v1-baseline.tar.gz slowdnsxc-server-linux-amd64-v1-baseline
+          tar -czf slowdnsxc-client-linux-amd64-v1-baseline.tar.gz slowdnsxc-client-linux-amd64-v1-baseline
+          tar -czf slowdnsxc-server-linux-amd64-v2-avx2.tar.gz slowdnsxc-server-linux-amd64-v2-avx2
+          tar -czf slowdnsxc-client-linux-amd64-v2-avx2.tar.gz slowdnsxc-client-linux-amd64-v2-avx2
+          tar -czf slowdnsxc-server-linux-amd64-v3-avx512.tar.gz slowdnsxc-server-linux-amd64-v3-avx512
+          tar -czf slowdnsxc-client-linux-amd64-v3-avx512.tar.gz slowdnsxc-client-linux-amd64-v3-avx512
           ls -lh *.tar.gz
 
       - name: Verify builds
         run: |
-          for variant in v1 v2 v3; do
-            file slowdnsxc-server-amd64-${variant} slowdnsxc-client-amd64-${variant}
-            slowdnsxc-server-amd64-${variant} --help | head -1
-            slowdnsxc-client-amd64-${variant} --help | head -1
-          done
+          slowdnsxc-server-linux-amd64-v1-baseline --help | head -1
+          slowdnsxc-server-linux-amd64-v2-avx2 --help | head -1
+          slowdnsxc-server-linux-amd64-v3-avx512 --help | head -1
+          slowdnsxc-client-linux-amd64-v1-baseline --help | head -1
+          slowdnsxc-client-linux-amd64-v2-avx2 --help | head -1
+          slowdnsxc-client-linux-amd64-v3-avx512 --help | head -1
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            slowdnsxc-server-linux-amd64-v1.tar.gz
-            slowdnsxc-server-linux-amd64-v2.tar.gz
-            slowdnsxc-server-linux-amd64-v3.tar.gz
-            slowdnsxc-client-linux-amd64-v1.tar.gz
-            slowdnsxc-client-linux-amd64-v2.tar.gz
-            slowdnsxc-client-linux-amd64-v3.tar.gz
+            slowdnsxc-server-linux-amd64-v1-baseline.tar.gz
+            slowdnsxc-server-linux-amd64-v2-avx2.tar.gz
+            slowdnsxc-server-linux-amd64-v3-avx512.tar.gz
+            slowdnsxc-client-linux-amd64-v1-baseline.tar.gz
+            slowdnsxc-client-linux-amd64-v2-avx2.tar.gz
+            slowdnsxc-client-linux-amd64-v3-avx512.tar.gz
           generate_release_notes: true
           draft: false
           prerelease: false
