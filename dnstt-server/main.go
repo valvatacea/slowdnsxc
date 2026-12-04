@@ -99,7 +99,7 @@ var (
 
 	// recordTypeDNS is the DNS resource record type used in answers.
 	// Only used when defaultMode is false.
-	recordTypeDNS = dns.RRTypeTXT
+	recordTypeDNS uint16 = dns.RRTypeTXT
 	// defaultMode makes the server respond with the same QTYPE as the client's
 	// query instead of forcing a single record type.
 	defaultMode = false
@@ -866,10 +866,18 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 		go func() {
 			time.Sleep(500 * time.Millisecond)
 			for i := 0; i < 3; i++ {
-				q := &dns.Msg{}
-				q.SetQuestion(domain.String()+".", dns.RRTypeTXT)
-				q.SetEdns0(4096, false)
-				buf, err := q.Pack()
+				q := &dns.Message{
+					ID:      1,
+					Flags:   0x0100, // QR = 0, RD = 1
+					Question: []dns.Question{
+						{
+							Name:  domain,
+							Type:  dns.RRTypeTXT,
+							Class: dns.ClassIN,
+						},
+					},
+				}
+				buf, err := q.WireFormat()
 				if err != nil {
 					log.Printf("diagnostics: pack query: %v", err)
 					return
