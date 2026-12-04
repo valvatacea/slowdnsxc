@@ -26,6 +26,14 @@ jobs:
             GOOS=linux GOARCH=amd64 GOAMD64=${variant} go build -o slowdnsxc-client-amd64-${variant} ./dnstt-client/
           done
 
+      - name: Compress builds
+        run: |
+          for variant in v1 v2 v3; do
+            tar -czf slowdnsxc-server-linux-amd64-${variant}.tar.gz slowdnsxc-server-amd64-${variant}
+            tar -czf slowdnsxc-client-linux-amd64-${variant}.tar.gz slowdnsxc-client-amd64-${variant}
+          done
+          ls -lh *.tar.gz
+
       - name: Verify builds
         run: |
           for variant in v1 v2 v3; do
@@ -38,12 +46,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            slowdnsxc-server-amd64-v1
-            slowdnsxc-server-amd64-v2
-            slowdnsxc-server-amd64-v3
-            slowdnsxc-client-amd64-v1
-            slowdnsxc-client-amd64-v2
-            slowdnsxc-client-amd64-v3
+            slowdnsxc-server-linux-amd64-v1.tar.gz
+            slowdnsxc-server-linux-amd64-v2.tar.gz
+            slowdnsxc-server-linux-amd64-v3.tar.gz
+            slowdnsxc-client-linux-amd64-v1.tar.gz
+            slowdnsxc-client-linux-amd64-v2.tar.gz
+            slowdnsxc-client-linux-amd64-v3.tar.gz
           generate_release_notes: true
           draft: false
           prerelease: false
