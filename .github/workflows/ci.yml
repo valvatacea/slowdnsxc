@@ -20,8 +20,8 @@ jobs:
 
       - name: Build server and client
         run: |
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-server ./dnstt-server/
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-client ./dnstt-client/
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-server ./dnstt-server/
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-client ./dnstt-client/
 
       - name: Vet
         run: go vet ./...
