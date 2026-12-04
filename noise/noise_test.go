@@ -147,22 +147,27 @@ func TestUnexpectedPayload(t *testing.T) {
 		return nil
 	}
 	func() {
-		c, s := net.Pipe()
-		defer s.Close()
+	    c, s := net.Pipe()
+	    defer s.Close()
 
-		// Fake a client side that sends a payload.
-		go func() {
-			defer c.Close()
-			err := clientWithPayload(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}()
+	    // Fake a client side that sends a payload.
+	    var clientErr error
+	    clientDone := make(chan struct{})
+	    go func() {
+	        defer c.Close()
+	        defer close(clientDone)
+	        clientErr = clientWithPayload(c)
+	    }()
 
-		server, err := NewServer(s, privkey)
-		if err == nil || err.Error() != "unexpected client payload" || server != nil {
-			t.Errorf("NewServer got (%T, %v)", server, err)
-		}
+	    server, err := NewServer(s, privkey)
+	    if err == nil || err.Error() != "unexpected client payload" || server != nil {
+	        t.Errorf("NewServer got (%T, %v)", server, err)
+	    }
+
+	    <-clientDone
+	    if clientErr != nil {
+	        t.Fatal(clientErr)
+	    }
 	}()
 
 	// Test the server sending an unexpected payload.
@@ -198,21 +203,26 @@ func TestUnexpectedPayload(t *testing.T) {
 		return nil
 	}
 	func() {
-		c, s := net.Pipe()
-		defer c.Close()
+	    c, s := net.Pipe()
+	    defer c.Close()
 
-		// Fake a server side that sends a payload.
-		go func() {
-			defer s.Close()
-			err := serverWithPayload(s)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}()
+	    // Fake a server side that sends a payload.
+	    var serverErr error
+	    serverDone := make(chan struct{})
+	    go func() {
+	        defer s.Close()
+	        defer close(serverDone)
+	        serverErr = serverWithPayload(s)
+	    }()
 
-		client, err := NewClient(c, pubkey)
-		if err == nil || err.Error() != "unexpected server payload" || client != nil {
-			t.Errorf("NewClient got (%T, %v)", client, err)
-		}
+	    client, err := NewClient(c, pubkey)
+	    if err == nil || err.Error() != "unexpected server payload" || client != nil {
+	        t.Errorf("NewClient got (%T, %v)", client, err)
+	    }
+
+	    <-serverDone
+	    if serverErr != nil {
+	        t.Fatal(serverErr)
+	    }
 	}()
 }
