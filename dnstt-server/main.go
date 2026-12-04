@@ -912,20 +912,36 @@ Example:
 
 	// Parse -record-type into recordTypeDNS.
 	switch recordType {
-	case "auto", "1":
+	case "auto", "TXT":
 		recordTypeDNS = dns.RRTypeTXT
-	case "2":
+	case "NULL":
 		recordTypeDNS = dns.RRTypeNULL
-	case "3":
-		recordTypeDNS = dns.RRTypeHINFO
-	case "4":
+	case "ST":
+		recordTypeDNS = 250 // custom
+	case "FT":
+		recordTypeDNS = 251 // custom
+	case "RX":
+		recordTypeDNS = 252 // custom
+	case "VX":
+		recordTypeDNS = 253 // custom
+	case "NS":
+		recordTypeDNS = dns.RRTypeNS
+	case "CNAME":
+		recordTypeDNS = dns.RRTypeCNAME
+	case "MX":
 		recordTypeDNS = dns.RRTypeMX
-	case "5":
-		recordTypeDNS = dns.RRTypePTR
-	case "6":
-		recordTypeDNS = dns.RRTypeANY
+	case "SRV":
+		recordTypeDNS = dns.RRTypeSRV
+	case "A":
+		recordTypeDNS = dns.RRTypeA
+	case "AAAA":
+		recordTypeDNS = dns.RRTypeAAAA
+	case "1F":
+		recordTypeDNS = 254 // custom
+	case "1FT2":
+		recordTypeDNS = 255 // custom
 	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, 1-6\n", recordType)
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, TXT, NULL, ST, FT, RX, VX, NS, CNAME, MX, SRV, A, AAAA, 1F, 1FT2\n", recordType)
 		os.Exit(1)
 	}
 	diagnosticsEnabled = diagnostics
