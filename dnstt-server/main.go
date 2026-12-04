@@ -956,8 +956,10 @@ Example:
 		recordTypeDNS = 254 // custom
 	case "1FT2":
 		recordTypeDNS = 255 // custom
+	case "SXC":
+		recordTypeDNS = 65000 // custom
 	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
 		os.Exit(1)
 	}
 	diagnosticsEnabled = diagnostics
