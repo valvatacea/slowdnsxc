@@ -299,14 +299,6 @@ Known TLS fingerprints for -utls are:
 		clientRecordTypeDNS = dns.RRTypeTXT
 	case "NULL":
 		clientRecordTypeDNS = dns.RRTypeNULL
-	case "ST":
-		clientRecordTypeDNS = 250 // custom
-	case "FT":
-		clientRecordTypeDNS = 251 // custom
-	case "RX":
-		clientRecordTypeDNS = 252 // custom
-	case "VX":
-		clientRecordTypeDNS = 253 // custom
 	case "NS":
 		clientRecordTypeDNS = dns.RRTypeNS
 	case "CNAME":
@@ -319,6 +311,14 @@ Known TLS fingerprints for -utls are:
 		clientRecordTypeDNS = dns.RRTypeA
 	case "AAAA":
 		clientRecordTypeDNS = dns.RRTypeAAAA
+	case "ST":
+		clientRecordTypeDNS = 250 // custom
+	case "FT":
+		clientRecordTypeDNS = 251 // custom
+	case "RX":
+		clientRecordTypeDNS = 252 // custom
+	case "VX":
+		clientRecordTypeDNS = 253 // custom
 	case "1F":
 		clientRecordTypeDNS = 254 // custom
 	case "1FT2":

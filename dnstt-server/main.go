@@ -916,14 +916,6 @@ Example:
 		recordTypeDNS = dns.RRTypeTXT
 	case "NULL":
 		recordTypeDNS = dns.RRTypeNULL
-	case "ST":
-		recordTypeDNS = 250 // custom
-	case "FT":
-		recordTypeDNS = 251 // custom
-	case "RX":
-		recordTypeDNS = 252 // custom
-	case "VX":
-		recordTypeDNS = 253 // custom
 	case "NS":
 		recordTypeDNS = dns.RRTypeNS
 	case "CNAME":
@@ -936,6 +928,14 @@ Example:
 		recordTypeDNS = dns.RRTypeA
 	case "AAAA":
 		recordTypeDNS = dns.RRTypeAAAA
+	case "ST":
+		recordTypeDNS = 250 // custom
+	case "FT":
+		recordTypeDNS = 251 // custom
+	case "RX":
+		recordTypeDNS = 252 // custom
+	case "VX":
+		recordTypeDNS = 253 // custom
 	case "1F":
 		recordTypeDNS = 254 // custom
 	case "1FT2":
