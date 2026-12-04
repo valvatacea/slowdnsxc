@@ -20,8 +20,8 @@ jobs:
 
       - name: Build server and client
         run: |
-          go build ./dnstt-server/
-          go build ./dnstt-client/
+          go build -o /tmp/dnstt-server ./dnstt-server/
+          go build -o /tmp/dnstt-client ./dnstt-client/
 
       - name: Vet
         run: go vet ./...
