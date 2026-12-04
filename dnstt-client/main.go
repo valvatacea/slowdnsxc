@@ -295,22 +295,22 @@ Known TLS fingerprints for -utls are:
 
 	// Parse -record-type into clientRecordTypeDNS.
 	switch recordType {
-	case "auto", "TXT":
-		clientRecordTypeDNS = dns.RRTypeTXT
-	case "NULL":
-		clientRecordTypeDNS = dns.RRTypeNULL
+	case "auto", "A":
+		clientRecordTypeDNS = dns.RRTypeA
 	case "NS":
 		clientRecordTypeDNS = dns.RRTypeNS
 	case "CNAME":
 		clientRecordTypeDNS = dns.RRTypeCNAME
+	case "NULL":
+		clientRecordTypeDNS = dns.RRTypeNULL
 	case "MX":
 		clientRecordTypeDNS = dns.RRTypeMX
-	case "SRV":
-		clientRecordTypeDNS = dns.RRTypeSRV
-	case "A":
-		clientRecordTypeDNS = dns.RRTypeA
+	case "TXT":
+		clientRecordTypeDNS = dns.RRTypeTXT
 	case "AAAA":
 		clientRecordTypeDNS = dns.RRTypeAAAA
+	case "SRV":
+		clientRecordTypeDNS = dns.RRTypeSRV
 	case "ST":
 		clientRecordTypeDNS = 250 // custom
 	case "FT":
@@ -324,7 +324,7 @@ Known TLS fingerprints for -utls are:
 	case "1FT2":
 		clientRecordTypeDNS = 255 // custom
 	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, TXT, NULL, ST, FT, RX, VX, NS, CNAME, MX, SRV, A, AAAA, 1F, 1FT2\n", recordType)
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, NULL, MX, TXT, AAAA, SRV, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
 		os.Exit(1)
 	}
 
