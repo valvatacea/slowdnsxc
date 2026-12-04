@@ -45,6 +45,7 @@ jobs:
 
       - name: Compress server binaries into tar.gz
         run: |
+          cd slowdnsxc-src/dnstt-server
           tar -czf slowdnsxc-server-linux-amd64-baseline.tar.gz slowdnsxc-server-linux-amd64-baseline
           tar -czf slowdnsxc-server-linux-amd64-avx2.tar.gz slowdnsxc-server-linux-amd64-avx2
           tar -czf slowdnsxc-server-linux-amd64-avx512.tar.gz slowdnsxc-server-linux-amd64-avx512
