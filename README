@@ -1,7 +1,22 @@
-Userspace DNS tunnel with support for DoH and DoT
+slowdnsxc — DNS tunnel with DoH/DoT support and configurable record types
 https://www.bamsoftware.com/software/dnstt/
 David Fifield <david@bamsoftware.com>
 Public domain
+
+Modified by slowdnsxc (https://github.com/valvatacea/slowdnsxc)
+
+slowdnsxc is a fork of dnstt with the following additions:
+ * New `-record-type` option on both client and server to select the DNS
+   resource record type used in queries and answers.
+ * New `-diagnostics` option on the server to send bounded dummy DNS path
+   probes.
+ * New `default` mode on both client and server: the server responds with
+   the same QTYPE as the client's query, and the client accepts answers
+   with any record type.
+ * New DNS record type constants in the `dns` package (A, NS, CNAME, SOA,
+   NULL, PTR, MX, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA) in
+   addition to the original TXT and OPT.
+ * Custom record types: ST, FT, RX, VX, 1F, 1FT2, SXC.
 
 dnstt is a DNS tunnel with these features:
  * Works over DNS over HTTPS (DoH) and DNS over TLS (DoT) as well as
@@ -27,10 +42,55 @@ tunnel terminate at the proxy.
    |      |e           '---------'                |
 .------.  |n                                   .------.
 |local |  |s                                   |remote|
-| app  |  |o                                   | app  |
-'------'  |r                                   '------'
+| app  |  |r                                   | app  |
+'------'  |o                                   '------'
+|      '-------------------------'
+|             s
+|             e
+|             r
 ```
 
+## Record types
+
+Both `dnstt-server` and `dnstt-client` accept a `-record-type` option.
+When set to `default` (the default value), the server responds with the
+same QTYPE as the client's query, and the client accepts answers with any
+record type. When set to a specific type, the server only accepts queries
+of that type and answers with that type, and the client only sends queries
+of that type and only accepts answers of that type.
+
+Supported types:
+
+| Type   | DNS code | Status      |
+|--------|----------|-------------|
+| default| —        | Adaptive (server mirrors client QTYPE; client accepts any answer) |
+| A      | 1        | Official IANA |
+| NS     | 2        | Official IANA |
+| CNAME  | 5        | Official IANA |
+| SOA    | 6        | Official IANA |
+| NULL   | 10       | Official IANA |
+| PTR    | 12       | Official IANA |
+| MX     | 15       | Official IANA |
+| TXT    | 16       | Official IANA |
+| AAAA   | 28       | Official IANA |
+| LOC    | 29       | Official IANA |
+| SRV    | 33       | Official IANA |
+| DNAME  | 39       | Official IANA |
+| SSHFP  | 44       | Official IANA |
+| DNSKEY | 48       | Official IANA |
+| URI    | 256      | Official IANA |
+| CAA    | 257      | Official IANA |
+| ST     | 250      | Custom (slowdnsxc) |
+| FT     | 251      | Custom (slowdnsxc) |
+| RX     | 252      | Custom (slowdnsxc) |
+| VX     | 253      | Custom (slowdnsxc) |
+| 1F     | 254      | Custom (slowdnsxc) |
+| 1FT2   | 255      | Custom (slowdnsxc) |
+| SXC    | 77       | Custom (slowdnsxc) |
+
+For public resolvers, `A`, `AAAA`, `MX`, and `TXT` are generally the
+safest choices. Custom types (250–255, 77) may be filtered or ignored by
+some recursive resolvers.
 
 ## DNS zone setup
 
@@ -41,9 +101,9 @@ addresses are 203.0.113.2 and 2001:db8::2. Go to your name registrar and
 add three new records:
 
 ```
-A	tns.example.com	points to 203.0.113.2
-AAAA	tns.example.com	points to 2001:db8::2
-NS	t.example.com	is managed by tns.example.com
+A     tns.example.com   points to 203.0.113.2
+AAAA  tns.example.com   points to 2001:db8::2
+NS    t.example.com     is managed by tns.example.com
 ```
 
 The labels `tns` and `t` can be anything you want, but the `tns` label
@@ -55,7 +115,6 @@ takes up part of that space).
 Now, when a recursive DNS resolver receives a query for a name like
 aaaa.t.example.com, it will forward the query to the tunnel server at
 203.0.113.2 or 2001:db8::2.
-
 
 ## Tunnel server setup
 
@@ -81,6 +140,21 @@ tunnel streams will be forwarded (`127.0.0.1:8000`).
 tunnel-server$ ./dnstt-server -udp :5300 -privkey-file server.key t.example.com 127.0.0.1:8000
 ```
 
+Example with a specific record type:
+```
+tunnel-server$ ./dnstt-server -udp :5300 -privkey-file server.key -record-type TXT t.example.com 127.0.0.1:8000
+```
+
+Example with `default` mode (server mirrors client QTYPE):
+```
+tunnel-server$ ./dnstt-server -udp :5300 -privkey-file server.key -record-type default t.example.com 127.0.0.1:8000
+```
+
+Example with diagnostics probes enabled:
+```
+tunnel-server$ ./dnstt-server -udp :5300 -privkey-file server.key -diagnostics -record-type TXT t.example.com 127.0.0.1:8000
+```
+
 The tunnel server needs to be able to receive packets on an external
 port 53. You can have it listen on port 53 directly using `-udp :53`,
 but that requires the program to run as root. It is better to run the
@@ -100,7 +174,6 @@ Ncat listener:
 ```
 tunnel-server$ ncat -l -k -v 127.0.0.1 8000
 ```
-
 
 ## Tunnel client setup
 
@@ -130,6 +203,16 @@ through the tunnel (`127.0.0.1:7000`):
 tunnel-client$ ./dnstt-client -doh https://doh.example/dns-query -pubkey-file server.pub t.example.com 127.0.0.1:7000
 ```
 
+Example with a specific record type:
+```
+tunnel-client$ ./dnstt-client -doh https://doh.example/dns-query -pubkey-file server.pub -record-type TXT t.example.com 127.0.0.1:7000
+```
+
+Example with `default` mode:
+```
+tunnel-client$ ./dnstt-client -doh https://doh.example/dns-query -pubkey-file server.pub -record-type default t.example.com 127.0.0.1:7000
+```
+
 For DoT, it's the same, but use the `-dot` option instead:
 ```
 tunnel-client$ ./dnstt-client -dot dot.example:853 -pubkey-file server.pub t.example.com 127.0.0.1:7000
@@ -146,14 +229,12 @@ recursive resolver or directly to the tunnel server
 (`-udp tns.example.com`), but it does not provide any covertness for the
 tunnel and should only be used for testing.
 
-
 ## How to make a proxy
 
 dnstt is only a tunnel; it's up to you what you want to connect to it.
 You can make the tunnel work like an ordinary SOCKS or HTTP proxy by
 having the tunnel server forward to a standard proxy server. There are
 many ways to set it up; here are some examples.
-
 
 ### Ncat HTTP proxy
 
@@ -174,7 +255,6 @@ your applications to use 127.0.0.1:7000 as an HTTP proxy.
 tunnel-client$ ./dnstt-client -doh https://doh.example/dns-query -pubkey-file server.pub t.example.com 127.0.0.1:7000
 tunnel-client$ curl --proxy http://127.0.0.1:7000/ https://wtfismyip.com/text
 ```
-
 
 ### SSH SOCKS proxy
 
@@ -223,7 +303,6 @@ tunnel-client$ ssh -N -D 127.0.0.1:7000 -o HostKeyAlias=tunnel-server -p 8000 12
 tunnel-client$ curl --proxy socks5h://127.0.0.1:7000/ https://wtfismyip.com/text
 ```
 
-
 ### Dante SOCKS proxy
 
 With the Dante SOCKS proxy (https://www.inet.no/dante/), a minimal
@@ -260,7 +339,6 @@ socks pass {
 See https://www.inet.no/dante/doc/latest/config/server.html for more
 examples.
 
-
 ### Tor bridge
 
 You can run a Tor bridge on the tunnel server and tunnel the connection
@@ -285,7 +363,6 @@ Bridge 127.0.0.1:7000 FINGERPRINT
 
 If you use a system tor, the client SOCKS port will be 127.0.0.1:9050.
 If you use Tor Browser, it will be 127.0.0.1:9150.
-
 
 ## Covertness
 
@@ -337,7 +414,6 @@ fingerprint. The special value `none` disables uTLS and uses the native
 crypto/tls fingerprint, which is less covert but likely to be compatible
 with more servers.
 
-
 ## Encryption and authentication
 
 The tunnel uses a Noise protocol (https://noiseprotocol.org/noise.html)
@@ -386,7 +462,6 @@ If you run the server without `-privkey-file` or `-privkey`, it will
 generate a temporary keypair and print the public key in the log. But
 the key will be different the next time you restart the server, and you
 will have to reconfigure clients.
-
 
 ## Payload sizes
 
