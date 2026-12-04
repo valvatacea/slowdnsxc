@@ -66,7 +66,7 @@ const idleTimeout = 2 * time.Minute
 
 // clientRecordTypeDNS is the DNS resource record type the client expects in answers.
 // Only used when clientDefaultMode is false.
-var clientRecordTypeDNS = dns.RRTypeTXT
+var clientRecordTypeDNS uint16 = dns.RRTypeTXT
 // clientDefaultMode makes the client accept answers with any record type,
 // and queries with type A by default.
 var clientDefaultMode = false
