@@ -164,6 +164,9 @@ func TestUnexpectedPayload(t *testing.T) {
 	        t.Errorf("NewServer got (%T, %v)", server, err)
 	    }
 
+	    // Close server side to unblock the client's read
+	    s.Close()
+
 	    <-clientDone
 	    if clientErr != nil {
 	        t.Fatal(clientErr)
@@ -219,6 +222,9 @@ func TestUnexpectedPayload(t *testing.T) {
 	    if err == nil || err.Error() != "unexpected server payload" || client != nil {
 	        t.Errorf("NewClient got (%T, %v)", client, err)
 	    }
+
+	    // Close client side to unblock the server's read
+	    c.Close()
 
 	    <-serverDone
 	    if serverErr != nil {
