@@ -301,16 +301,32 @@ Known TLS fingerprints for -utls are:
 		clientRecordTypeDNS = dns.RRTypeNS
 	case "CNAME":
 		clientRecordTypeDNS = dns.RRTypeCNAME
+	case "SOA":
+		clientRecordTypeDNS = dns.RRTypeSOA
 	case "NULL":
 		clientRecordTypeDNS = dns.RRTypeNULL
+	case "PTR":
+		clientRecordTypeDNS = dns.RRTypePTR
 	case "MX":
 		clientRecordTypeDNS = dns.RRTypeMX
 	case "TXT":
 		clientRecordTypeDNS = dns.RRTypeTXT
 	case "AAAA":
 		clientRecordTypeDNS = dns.RRTypeAAAA
+	case "LOC":
+		clientRecordTypeDNS = dns.RRTypeLOC
 	case "SRV":
 		clientRecordTypeDNS = dns.RRTypeSRV
+	case "DNAME":
+		clientRecordTypeDNS = dns.RRTypeDNAME
+	case "SSHFP":
+		clientRecordTypeDNS = dns.RRTypeSSHFP
+	case "DNSKEY":
+		clientRecordTypeDNS = dns.RRTypeDNSKEY
+	case "URI":
+		clientRecordTypeDNS = dns.RRTypeURI
+	case "CAA":
+		clientRecordTypeDNS = dns.RRTypeCAA
 	case "ST":
 		clientRecordTypeDNS = 250 // custom
 	case "FT":
@@ -324,7 +340,7 @@ Known TLS fingerprints for -utls are:
 	case "1FT2":
 		clientRecordTypeDNS = 255 // custom
 	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, NULL, MX, TXT, AAAA, SRV, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
 		os.Exit(1)
 	}
 

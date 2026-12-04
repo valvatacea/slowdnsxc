@@ -918,16 +918,32 @@ Example:
 		recordTypeDNS = dns.RRTypeNS
 	case "CNAME":
 		recordTypeDNS = dns.RRTypeCNAME
+	case "SOA":
+		recordTypeDNS = dns.RRTypeSOA
 	case "NULL":
 		recordTypeDNS = dns.RRTypeNULL
+	case "PTR":
+		recordTypeDNS = dns.RRTypePTR
 	case "MX":
 		recordTypeDNS = dns.RRTypeMX
 	case "TXT":
 		recordTypeDNS = dns.RRTypeTXT
 	case "AAAA":
 		recordTypeDNS = dns.RRTypeAAAA
+	case "LOC":
+		recordTypeDNS = dns.RRTypeLOC
 	case "SRV":
 		recordTypeDNS = dns.RRTypeSRV
+	case "DNAME":
+		recordTypeDNS = dns.RRTypeDNAME
+	case "SSHFP":
+		recordTypeDNS = dns.RRTypeSSHFP
+	case "DNSKEY":
+		recordTypeDNS = dns.RRTypeDNSKEY
+	case "URI":
+		recordTypeDNS = dns.RRTypeURI
+	case "CAA":
+		recordTypeDNS = dns.RRTypeCAA
 	case "ST":
 		recordTypeDNS = 250 // custom
 	case "FT":
@@ -941,7 +957,7 @@ Example:
 	case "1FT2":
 		recordTypeDNS = 255 // custom
 	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, NULL, MX, TXT, AAAA, SRV, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2\n", recordType)
 		os.Exit(1)
 	}
 	diagnosticsEnabled = diagnostics

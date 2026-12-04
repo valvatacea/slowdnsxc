@@ -47,6 +47,37 @@ var (
 const (
 	// https://tools.ietf.org/html/rfc1035#section-3.2.2
 	RRTypeTXT = 16
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeA = 1
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeNS = 2
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeCNAME = 5
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeSOA = 6
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeNULL = 10
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypePTR = 12
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeMX = 15
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeAAAA = 28
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeLOC = 29
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeSRV = 33
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeDNAME = 39
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeSSHFP = 44
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeDNSKEY = 48
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeURI = 256
+	// https://tools.ietf.org/html/rfc1035#section-3.2.2
+	RRTypeCAA = 257
+
 	// https://tools.ietf.org/html/rfc6891#section-6.1.1
 	RRTypeOPT = 41
 
