@@ -51,16 +51,12 @@ jobs:
           tar -czf slowdnsxc-server-linux-amd64-avx512.tar.gz slowdnsxc-server-linux-amd64-avx512
           ls -lh *.tar.gz
 
-      - name: Copy server tar.gz to packages and bundle in xenonxc
+      - name: Copy server tar.gz to bundle in xenonxc
         run: |
-          mkdir -p xenonxc-target/packages/slowdnsxc xenonxc-target/bundle/slowdnsxc
-          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-baseline.tar.gz xenonxc-target/packages/slowdnsxc/
-          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx2.tar.gz xenonxc-target/packages/slowdnsxc/
-          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx512.tar.gz xenonxc-target/packages/slowdnsxc/
+          mkdir -p xenonxc-target/bundle/slowdnsxc
           cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-baseline.tar.gz xenonxc-target/bundle/slowdnsxc/
           cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx2.tar.gz xenonxc-target/bundle/slowdnsxc/
           cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx512.tar.gz xenonxc-target/bundle/slowdnsxc/
-          ls -la xenonxc-target/packages/slowdnsxc/
           ls -la xenonxc-target/bundle/slowdnsxc/
 
       - name: Commit and push to xenonxc
@@ -68,7 +64,7 @@ jobs:
           cd xenonxc-target
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add packages/slowdnsxc/ bundle/slowdnsxc/
+          git add bundle/slowdnsxc/
           git status --short
           if git diff --cached --quiet; then
             echo "No changes to commit"
