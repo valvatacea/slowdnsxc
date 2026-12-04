@@ -24,7 +24,7 @@ jobs:
       - name: Build slowdnsxc server binary (linux/amd64)
         run: |
           cd slowdnsxc-src/dnstt-server
-          GOOS=linux GOARCH=amd64 go build -o ../../slowdnsxc-server .
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o ../../slowdnsxc-server .
 
       - name: Checkout xenonxc (target)
         uses: actions/checkout@v4

@@ -19,8 +19,8 @@ jobs:
 
       - name: Build server and client (linux/amd64)
         run: |
-          GOOS=linux GOARCH=amd64 go build -o slowdnsxc-server ./dnstt-server/
-          GOOS=linux GOARCH=amd64 go build -o slowdnsxc-client ./dnstt-client/
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-client ./dnstt-client/
 
       - name: Verify builds
         run: |
