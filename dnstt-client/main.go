@@ -65,8 +65,11 @@ import (
 const idleTimeout = 2 * time.Minute
 
 // clientRecordTypeDNS is the DNS resource record type the client expects in answers.
-// "auto" means TXT. Numeric values 1-6 map to custom types.
+// Only used when clientAutoMode is false.
 var clientRecordTypeDNS = dns.RRTypeTXT
+// clientAutoMode makes the client accept answers with any record type,
+// and queries with type A by default.
+var clientAutoMode = false
 
 // dnsNameCapacity returns the number of bytes remaining for encoded data after
 // including domain in a DNS name.
@@ -290,60 +293,63 @@ Known TLS fingerprints for -utls are:
 	flag.StringVar(&utlsDistribution, "utls",
 		"4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13",
 		"choose TLS fingerprint from weighted distribution")
-	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, 1-6")
+	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
 	flag.Parse()
 
-	// Parse -record-type into clientRecordTypeDNS.
-	switch recordType {
-	case "auto", "A":
-		clientRecordTypeDNS = dns.RRTypeA
-	case "NS":
-		clientRecordTypeDNS = dns.RRTypeNS
-	case "CNAME":
-		clientRecordTypeDNS = dns.RRTypeCNAME
-	case "SOA":
-		clientRecordTypeDNS = dns.RRTypeSOA
-	case "NULL":
-		clientRecordTypeDNS = dns.RRTypeNULL
-	case "PTR":
-		clientRecordTypeDNS = dns.RRTypePTR
-	case "MX":
-		clientRecordTypeDNS = dns.RRTypeMX
-	case "TXT":
-		clientRecordTypeDNS = dns.RRTypeTXT
-	case "AAAA":
-		clientRecordTypeDNS = dns.RRTypeAAAA
-	case "LOC":
-		clientRecordTypeDNS = dns.RRTypeLOC
-	case "SRV":
-		clientRecordTypeDNS = dns.RRTypeSRV
-	case "DNAME":
-		clientRecordTypeDNS = dns.RRTypeDNAME
-	case "SSHFP":
-		clientRecordTypeDNS = dns.RRTypeSSHFP
-	case "DNSKEY":
-		clientRecordTypeDNS = dns.RRTypeDNSKEY
-	case "URI":
-		clientRecordTypeDNS = dns.RRTypeURI
-	case "CAA":
-		clientRecordTypeDNS = dns.RRTypeCAA
-	case "ST":
-		clientRecordTypeDNS = 250 // custom
-	case "FT":
-		clientRecordTypeDNS = 251 // custom
-	case "RX":
-		clientRecordTypeDNS = 252 // custom
-	case "VX":
-		clientRecordTypeDNS = 253 // custom
-	case "1F":
-		clientRecordTypeDNS = 254 // custom
-	case "1FT2":
-		clientRecordTypeDNS = 255 // custom
-	case "SXC":
-		clientRecordTypeDNS = 77 // custom
-	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
-		os.Exit(1)
+	clientAutoMode = (recordType == "auto")
+	if !clientAutoMode {
+		// Parse -record-type into clientRecordTypeDNS.
+		switch recordType {
+		case "A":
+			clientRecordTypeDNS = dns.RRTypeA
+		case "NS":
+			clientRecordTypeDNS = dns.RRTypeNS
+		case "CNAME":
+			clientRecordTypeDNS = dns.RRTypeCNAME
+		case "SOA":
+			clientRecordTypeDNS = dns.RRTypeSOA
+		case "NULL":
+			clientRecordTypeDNS = dns.RRTypeNULL
+		case "PTR":
+			clientRecordTypeDNS = dns.RRTypePTR
+		case "MX":
+			clientRecordTypeDNS = dns.RRTypeMX
+		case "TXT":
+			clientRecordTypeDNS = dns.RRTypeTXT
+		case "AAAA":
+			clientRecordTypeDNS = dns.RRTypeAAAA
+		case "LOC":
+			clientRecordTypeDNS = dns.RRTypeLOC
+		case "SRV":
+			clientRecordTypeDNS = dns.RRTypeSRV
+		case "DNAME":
+			clientRecordTypeDNS = dns.RRTypeDNAME
+		case "SSHFP":
+			clientRecordTypeDNS = dns.RRTypeSSHFP
+		case "DNSKEY":
+			clientRecordTypeDNS = dns.RRTypeDNSKEY
+		case "URI":
+			clientRecordTypeDNS = dns.RRTypeURI
+		case "CAA":
+			clientRecordTypeDNS = dns.RRTypeCAA
+		case "ST":
+			clientRecordTypeDNS = 250 // custom
+		case "FT":
+			clientRecordTypeDNS = 251 // custom
+		case "RX":
+			clientRecordTypeDNS = 252 // custom
+		case "VX":
+			clientRecordTypeDNS = 253 // custom
+		case "1F":
+			clientRecordTypeDNS = 254 // custom
+		case "1FT2":
+			clientRecordTypeDNS = 255 // custom
+		case "SXC":
+			clientRecordTypeDNS = 77 // custom
+		default:
+			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
+			os.Exit(1)
+		}
 	}
 
 	log.SetFlags(log.LstdFlags | log.LUTC)

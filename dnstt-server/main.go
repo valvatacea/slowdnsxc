@@ -98,14 +98,28 @@ var (
 	maxUDPPayload = 1280 - 40 - 8
 
 	// recordTypeDNS is the DNS resource record type used in answers.
-	// "auto" means TXT. Numeric values 1-6 map to custom types.
+	// Only used when autoMode is false.
 	recordTypeDNS = dns.RRTypeTXT
+	// autoMode makes the server respond with the same QTYPE as the client's
+	// query instead of forcing a single record type.
+	autoMode = false
 	// diagnosticsEnabled enables bounded dummy DNS path probes.
 	diagnosticsEnabled = false
 )
 
 // base32Encoding is a base32 encoding without padding.
 var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// answerType returns the DNS resource record type to use in answer sections.
+// When autoMode is enabled, it returns the question's type so the server
+// responds with the same type the client asked for. Otherwise it returns
+// the configured recordTypeDNS.
+func answerType(questionType uint16) uint16 {
+	if autoMode {
+		return questionType
+	}
+	return recordTypeDNS
+}
 
 // generateKeypair generates a private key and the corresponding public key. If
 // privkeyFilename and pubkeyFilename are respectively empty, it prints the
@@ -454,7 +468,7 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 		return resp, nil
 	}
 
-	if question.Type != recordTypeDNS {
+	if !autoMode && question.Type != recordTypeDNS {
 		// We only support QTYPE == record type.
 		resp.Flags |= dns.RcodeNameError
 		// No log message here; it's common for recursive resolvers to
@@ -582,7 +596,7 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 			rec.Resp.Answer = []dns.RR{
 				{
 					Name:  rec.Resp.Question[0].Name,
-					Type:  recordTypeDNS,
+					Type:  answerType(rec.Resp.Question[0].Type),
 					Class: rec.Resp.Question[0].Class,
 					TTL:   responseTTL,
 					Data:  nil, // will be filled in below
@@ -907,60 +921,63 @@ Example:
 	flag.StringVar(&pubkeyFilename, "pubkey-file", "", "with -gen-key, write server public key to file")
 	flag.StringVar(&udpAddr, "udp", "", "UDP address to listen on (required)")
 	flag.BoolVar(&diagnostics, "diagnostics", false, "enable bounded dummy DNS path probes")
-	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, 1-6")
+	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
 	flag.Parse()
 
 	// Parse -record-type into recordTypeDNS.
-	switch recordType {
-	case "auto", "A":
-		recordTypeDNS = dns.RRTypeA
-	case "NS":
-		recordTypeDNS = dns.RRTypeNS
-	case "CNAME":
-		recordTypeDNS = dns.RRTypeCNAME
-	case "SOA":
-		recordTypeDNS = dns.RRTypeSOA
-	case "NULL":
-		recordTypeDNS = dns.RRTypeNULL
-	case "PTR":
-		recordTypeDNS = dns.RRTypePTR
-	case "MX":
-		recordTypeDNS = dns.RRTypeMX
-	case "TXT":
-		recordTypeDNS = dns.RRTypeTXT
-	case "AAAA":
-		recordTypeDNS = dns.RRTypeAAAA
-	case "LOC":
-		recordTypeDNS = dns.RRTypeLOC
-	case "SRV":
-		recordTypeDNS = dns.RRTypeSRV
-	case "DNAME":
-		recordTypeDNS = dns.RRTypeDNAME
-	case "SSHFP":
-		recordTypeDNS = dns.RRTypeSSHFP
-	case "DNSKEY":
-		recordTypeDNS = dns.RRTypeDNSKEY
-	case "URI":
-		recordTypeDNS = dns.RRTypeURI
-	case "CAA":
-		recordTypeDNS = dns.RRTypeCAA
-	case "ST":
-		recordTypeDNS = 250 // custom
-	case "FT":
-		recordTypeDNS = 251 // custom
-	case "RX":
-		recordTypeDNS = 252 // custom
-	case "VX":
-		recordTypeDNS = 253 // custom
-	case "1F":
-		recordTypeDNS = 254 // custom
-	case "1FT2":
-		recordTypeDNS = 255 // custom
-	case "SXC":
-		recordTypeDNS = 77 // custom
-	default:
-		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
-		os.Exit(1)
+	autoMode = (recordType == "auto")
+	if !autoMode {
+		switch recordType {
+		case "A":
+			recordTypeDNS = dns.RRTypeA
+		case "NS":
+			recordTypeDNS = dns.RRTypeNS
+		case "CNAME":
+			recordTypeDNS = dns.RRTypeCNAME
+		case "SOA":
+			recordTypeDNS = dns.RRTypeSOA
+		case "NULL":
+			recordTypeDNS = dns.RRTypeNULL
+		case "PTR":
+			recordTypeDNS = dns.RRTypePTR
+		case "MX":
+			recordTypeDNS = dns.RRTypeMX
+		case "TXT":
+			recordTypeDNS = dns.RRTypeTXT
+		case "AAAA":
+			recordTypeDNS = dns.RRTypeAAAA
+		case "LOC":
+			recordTypeDNS = dns.RRTypeLOC
+		case "SRV":
+			recordTypeDNS = dns.RRTypeSRV
+		case "DNAME":
+			recordTypeDNS = dns.RRTypeDNAME
+		case "SSHFP":
+			recordTypeDNS = dns.RRTypeSSHFP
+		case "DNSKEY":
+			recordTypeDNS = dns.RRTypeDNSKEY
+		case "URI":
+			recordTypeDNS = dns.RRTypeURI
+		case "CAA":
+			recordTypeDNS = dns.RRTypeCAA
+		case "ST":
+			recordTypeDNS = 250 // custom
+		case "FT":
+			recordTypeDNS = 251 // custom
+		case "RX":
+			recordTypeDNS = 252 // custom
+		case "VX":
+			recordTypeDNS = 253 // custom
+		case "1F":
+			recordTypeDNS = 254 // custom
+		case "1FT2":
+			recordTypeDNS = 255 // custom
+		case "SXC":
+			recordTypeDNS = 77 // custom
+		default:
+			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
+			os.Exit(1)
+		}
 	}
 	diagnosticsEnabled = diagnostics
 
