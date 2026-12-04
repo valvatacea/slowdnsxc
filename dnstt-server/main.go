@@ -96,6 +96,12 @@ var (
 	// On 2020-04-19, the Quad9 resolver was seen to have a UDP payload size
 	// of 1232. Cloudflare's was 1452, and Google's was 4096.
 	maxUDPPayload = 1280 - 40 - 8
+
+	// recordTypeDNS is the DNS resource record type used in answers.
+	// "auto" means TXT. Numeric values 1-6 map to custom types.
+	recordTypeDNS = dns.RRTypeTXT
+	// diagnosticsEnabled enables bounded dummy DNS path probes.
+	diagnosticsEnabled = false
 )
 
 // base32Encoding is a base32 encoding without padding.
@@ -448,14 +454,14 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 		return resp, nil
 	}
 
-	if question.Type != dns.RRTypeTXT {
-		// We only support QTYPE == TXT.
+	if question.Type != recordTypeDNS {
+		// We only support QTYPE == record type.
 		resp.Flags |= dns.RcodeNameError
 		// No log message here; it's common for recursive resolvers to
 		// send NS or A queries when the client only asked for a TXT. I
 		// suspect this is related to QNAME minimization, but I'm not
 		// sure. https://tools.ietf.org/html/rfc7816
-		// log.Printf("NXDOMAIN: QTYPE %d != TXT", question.Type)
+		// log.Printf("NXDOMAIN: QTYPE %d != %d", question.Type, recordTypeDNS)
 		return resp, nil
 	}
 
@@ -576,7 +582,7 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 			rec.Resp.Answer = []dns.RR{
 				{
 					Name:  rec.Resp.Question[0].Name,
-					Type:  rec.Resp.Question[0].Type,
+					Type:  recordTypeDNS,
 					Class: rec.Resp.Question[0].Class,
 					TTL:   responseTTL,
 					Data:  nil, // will be filled in below
@@ -841,6 +847,31 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 		}
 	}()
 
+	// Bounded dummy DNS path probes when -diagnostics is enabled.
+	if diagnosticsEnabled {
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			for i := 0; i < 3; i++ {
+				q := &dns.Msg{}
+				q.SetQuestion(domain.String()+".", dns.RRTypeTXT)
+				q.SetEdns0(4096, false)
+				buf, err := q.Pack()
+				if err != nil {
+					log.Printf("diagnostics: pack query: %v", err)
+					return
+				}
+				_, err = dnsConn.WriteTo(buf, dnsConn.LocalAddr())
+				if err != nil {
+					log.Printf("diagnostics: send probe %d: %v", i+1, err)
+					return
+				}
+				log.Printf("diagnostics: probe %d sent", i+1)
+				time.Sleep(time.Second)
+			}
+			log.Println("diagnostics: probes complete")
+		}()
+	}
+
 	// Wait for any of acceptSessions, sendLoop, or recvLoop to return. In
 	// normal operation, we don't expect any of these to return.
 	<-doneChan
@@ -854,11 +885,13 @@ func main() {
 	var privkeyString string
 	var pubkeyFilename string
 	var udpAddr string
+	var diagnostics bool
+	var recordType string
 
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), `Usage:
   %[1]s -gen-key -privkey-file PRIVKEYFILE -pubkey-file PUBKEYFILE
-  %[1]s -udp ADDR -privkey-file PRIVKEYFILE DOMAIN UPSTREAMADDR
+  %[1]s -udp ADDR [-diagnostics] [-record-type auto|1-6] -privkey-file PRIVKEYFILE DOMAIN UPSTREAMADDR
 
 Example:
   %[1]s -gen-key -privkey-file server.key -pubkey-file server.pub
@@ -873,7 +906,29 @@ Example:
 	flag.StringVar(&privkeyFilename, "privkey-file", "", "read server private key from file (with -gen-key, write to file)")
 	flag.StringVar(&pubkeyFilename, "pubkey-file", "", "with -gen-key, write server public key to file")
 	flag.StringVar(&udpAddr, "udp", "", "UDP address to listen on (required)")
+	flag.BoolVar(&diagnostics, "diagnostics", false, "enable bounded dummy DNS path probes")
+	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, 1-6")
 	flag.Parse()
+
+	// Parse -record-type into recordTypeDNS.
+	switch recordType {
+	case "auto", "1":
+		recordTypeDNS = dns.RRTypeTXT
+	case "2":
+		recordTypeDNS = dns.RRTypeNULL
+	case "3":
+		recordTypeDNS = dns.RRTypeHINFO
+	case "4":
+		recordTypeDNS = dns.RRTypeMX
+	case "5":
+		recordTypeDNS = dns.RRTypePTR
+	case "6":
+		recordTypeDNS = dns.RRTypeANY
+	default:
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, 1-6\n", recordType)
+		os.Exit(1)
+	}
+	diagnosticsEnabled = diagnostics
 
 	log.SetFlags(log.LstdFlags | log.LUTC)
 

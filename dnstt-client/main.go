@@ -64,6 +64,10 @@ import (
 // smux streams will be closed after this much time without receiving data.
 const idleTimeout = 2 * time.Minute
 
+// clientRecordTypeDNS is the DNS resource record type the client expects in answers.
+// "auto" means TXT. Numeric values 1-6 map to custom types.
+var clientRecordTypeDNS = dns.RRTypeTXT
+
 // dnsNameCapacity returns the number of bytes remaining for encoded data after
 // including domain in a DNS name.
 func dnsNameCapacity(domain dns.Name) int {
@@ -244,10 +248,11 @@ func main() {
 	var pubkeyString string
 	var udpAddr string
 	var utlsDistribution string
+	var recordType string
 
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), `Usage:
-  %[1]s [-doh URL|-dot ADDR|-udp ADDR] -pubkey-file PUBKEYFILE DOMAIN LOCALADDR
+  %[1]s [-doh URL|-dot ADDR|-udp ADDR] [-record-type auto|1-6] -pubkey-file PUBKEYFILE DOMAIN LOCALADDR
 
 Examples:
   %[1]s -doh https://resolver.example/dns-query -pubkey-file server.pub t.example.com 127.0.0.1:7000
@@ -285,7 +290,27 @@ Known TLS fingerprints for -utls are:
 	flag.StringVar(&utlsDistribution, "utls",
 		"4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13",
 		"choose TLS fingerprint from weighted distribution")
+	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, 1-6")
 	flag.Parse()
+
+	// Parse -record-type into clientRecordTypeDNS.
+	switch recordType {
+	case "auto", "1":
+		clientRecordTypeDNS = dns.RRTypeTXT
+	case "2":
+		clientRecordTypeDNS = dns.RRTypeNULL
+	case "3":
+		clientRecordTypeDNS = dns.RRTypeHINFO
+	case "4":
+		clientRecordTypeDNS = dns.RRTypeMX
+	case "5":
+		clientRecordTypeDNS = dns.RRTypePTR
+	case "6":
+		clientRecordTypeDNS = dns.RRTypeANY
+	default:
+		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, 1-6\n", recordType)
+		os.Exit(1)
+	}
 
 	log.SetFlags(log.LstdFlags | log.LUTC)
 

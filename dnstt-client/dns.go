@@ -119,8 +119,8 @@ func dnsResponsePayload(resp *dns.Message, domain dns.Name) []byte {
 		return nil
 	}
 
-	if answer.Type != dns.RRTypeTXT {
-		// We only support TYPE == TXT.
+	if answer.Type != clientRecordTypeDNS {
+		// We only support TYPE == record type.
 		return nil
 	}
 	payload, err := dns.DecodeRDataTXT(answer.Data)
@@ -317,7 +317,7 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 		Question: []dns.Question{
 			{
 				Name:  name,
-				Type:  dns.RRTypeTXT,
+				Type:  clientRecordTypeDNS,
 				Class: dns.ClassIN,
 			},
 		},
