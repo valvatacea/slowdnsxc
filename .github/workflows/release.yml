@@ -19,23 +19,31 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: Build server and client (linux/amd64)
+      - name: Build server and client (linux/amd64 multiple CPU variants)
         run: |
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server ./dnstt-server/
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-client ./dnstt-client/
+          for variant in v1 v2 v3; do
+            GOOS=linux GOARCH=amd64 GOAMD64=${variant} go build -o slowdnsxc-server-amd64-${variant} ./dnstt-server/
+            GOOS=linux GOARCH=amd64 GOAMD64=${variant} go build -o slowdnsxc-client-amd64-${variant} ./dnstt-client/
+          done
 
       - name: Verify builds
         run: |
-          file slowdnsxc-server slowdnsxc-client
-          slowdnsxc-server --help | head -1
-          slowdnsxc-client --help | head -1
+          for variant in v1 v2 v3; do
+            file slowdnsxc-server-amd64-${variant} slowdnsxc-client-amd64-${variant}
+            slowdnsxc-server-amd64-${variant} --help | head -1
+            slowdnsxc-client-amd64-${variant} --help | head -1
+          done
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            slowdnsxc-server
-            slowdnsxc-client
+            slowdnsxc-server-amd64-v1
+            slowdnsxc-server-amd64-v2
+            slowdnsxc-server-amd64-v3
+            slowdnsxc-client-amd64-v1
+            slowdnsxc-client-amd64-v2
+            slowdnsxc-client-amd64-v3
           generate_release_notes: true
           draft: false
           prerelease: false
