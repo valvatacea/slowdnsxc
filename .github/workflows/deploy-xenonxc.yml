@@ -8,6 +8,8 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout slowdnsxc (source)
         uses: actions/checkout@v4
@@ -33,22 +35,37 @@ jobs:
           path: xenonxc-target
           token: ${{ secrets.XENONXC_PAT }}
 
-      - name: Copy binary to packages/slowdnsxc/
+      - name: Download all server tar.gz from release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p xenonxc-target/packages/slowdnsxc
-          cp slowdnsxc-server xenonxc-target/packages/slowdnsxc/slowdnsxc
-          chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc
+          gh release download ${{ github.ref }} --repo valvatacea/slowdnsxc --pattern 'slowdnsxc-server-linux-amd64-*.tar.gz' --dir ./release-assets
+          ls -lh release-assets/
+
+      - name: Extract and copy server binaries to packages and bundle
+        run: |
+          mkdir -p xenonxc-target/packages/slowdnsxc xenonxc-target/bundle/slowdnsxc
+          for f in release-assets/slowdnsxc-server-linux-amd64-*.tar.gz; do
+            variant=$(basename "$f" .tar.gz | sed 's/slowdnsxc-server-linux-amd64-//')
+            tar -xzf "$f" -C /tmp/
+            cp /tmp/slowdnsxc-server-linux-amd64-${variant} xenonxc-target/packages/slowdnsxc/slowdnsxc-${variant}
+            cp /tmp/slowdnsxc-server-linux-amd64-${variant} xenonxc-target/bundle/slowdnsxc/slowdnsxc-${variant}
+            chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc-${variant}
+            chmod +x xenonxc-target/bundle/slowdnsxc/slowdnsxc-${variant}
+          done
+          ls -la xenonxc-target/packages/slowdnsxc/
+          ls -la xenonxc-target/bundle/slowdnsxc/
 
       - name: Commit and push to xenonxc
         run: |
           cd xenonxc-target
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add packages/slowdnsxc/slowdnsxc
+          git add packages/slowdnsxc/ bundle/slowdnsxc/
           git status --short
           if git diff --cached --quiet; then
             echo "No changes to commit"
             exit 0
           fi
-          git commit -m "chore: update slowdnsxc server binary from slowdnsxc ${{ github.ref }}"
+          git commit -m "chore: update slowdnsxc server binaries from slowdnsxc ${{ github.ref }}"
           git push origin main
