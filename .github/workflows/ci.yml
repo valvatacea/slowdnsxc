@@ -16,12 +16,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.22.5'
 
       - name: Build server and client
         run: |
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-server ./dnstt-server/
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-client ./dnstt-client/
+          GOOS=linux GOARCH=amd64 GOAMD64=v0 go build -o /tmp/dnstt-server ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v0 go build -o /tmp/dnstt-client ./dnstt-client/
 
       - name: Vet
         run: go vet ./...

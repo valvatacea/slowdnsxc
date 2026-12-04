@@ -17,12 +17,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.22.5'
 
       - name: Build server and client (linux/amd64 multiple CPU variants)
         run: |
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server-linux-amd64-baseline ./dnstt-server/
-          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-client-linux-amd64-baseline ./dnstt-client/
+          GOOS=linux GOARCH=amd64 GOAMD64=v0 go build -o slowdnsxc-server-linux-amd64-baseline ./dnstt-server/
+          GOOS=linux GOARCH=amd64 GOAMD64=v0 go build -o slowdnsxc-client-linux-amd64-baseline ./dnstt-client/
           GOOS=linux GOARCH=amd64 GOAMD64=v2 go build -o slowdnsxc-server-linux-amd64-avx2 ./dnstt-server/
           GOOS=linux GOARCH=amd64 GOAMD64=v2 go build -o slowdnsxc-client-linux-amd64-avx2 ./dnstt-client/
           GOOS=linux GOARCH=amd64 GOAMD64=v3 go build -o slowdnsxc-server-linux-amd64-avx512 ./dnstt-server/
