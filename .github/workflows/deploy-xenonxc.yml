@@ -35,24 +35,29 @@ jobs:
           path: xenonxc-target
           token: ${{ secrets.XENONXC_PAT }}
 
-      - name: Download all server tar.gz from release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build all server variants (linux/amd64 baseline, avx2, avx512)
         run: |
-          gh release download ${{ github.ref }} --repo valvatacea/slowdnsxc --pattern 'slowdnsxc-server-linux-amd64-*.tar.gz' --dir ./release-assets
-          ls -lh release-assets/
+          cd slowdnsxc-src/dnstt-server
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server-linux-amd64-baseline .
+          GOOS=linux GOARCH=amd64 GOAMD64=v2 go build -o slowdnsxc-server-linux-amd64-avx2 .
+          GOOS=linux GOARCH=amd64 GOAMD64=v3 go build -o slowdnsxc-server-linux-amd64-avx512 .
+          ls -lh slowdnsxc-server-linux-amd64-*
 
-      - name: Extract and copy server binaries to packages and bundle
+      - name: Copy server binaries to packages and bundle in xenonxc
         run: |
           mkdir -p xenonxc-target/packages/slowdnsxc xenonxc-target/bundle/slowdnsxc
-          for f in release-assets/slowdnsxc-server-linux-amd64-*.tar.gz; do
-            variant=$(basename "$f" .tar.gz | sed 's/slowdnsxc-server-linux-amd64-//')
-            tar -xzf "$f" -C /tmp/
-            cp /tmp/slowdnsxc-server-linux-amd64-${variant} xenonxc-target/packages/slowdnsxc/slowdnsxc-${variant}
-            cp /tmp/slowdnsxc-server-linux-amd64-${variant} xenonxc-target/bundle/slowdnsxc/slowdnsxc-${variant}
-            chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc-${variant}
-            chmod +x xenonxc-target/bundle/slowdnsxc/slowdnsxc-${variant}
-          done
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-baseline xenonxc-target/packages/slowdnsxc/slowdnsxc-baseline
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx2 xenonxc-target/packages/slowdnsxc/slowdnsxc-avx2
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx512 xenonxc-target/packages/slowdnsxc/slowdnsxc-avx512
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-baseline xenonxc-target/bundle/slowdnsxc/slowdnsxc-baseline
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx2 xenonxc-target/bundle/slowdnsxc/slowdnsxc-avx2
+          cp slowdnsxc-src/dnstt-server/slowdnsxc-server-linux-amd64-avx512 xenonxc-target/bundle/slowdnsxc/slowdnsxc-avx512
+          chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc-baseline
+          chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc-avx2
+          chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc-avx512
+          chmod +x xenonxc-target/bundle/slowdnsxc/slowdnsxc-baseline
+          chmod +x xenonxc-target/bundle/slowdnsxc/slowdnsxc-avx2
+          chmod +x xenonxc-target/bundle/slowdnsxc/slowdnsxc-avx512
           ls -la xenonxc-target/packages/slowdnsxc/
           ls -la xenonxc-target/bundle/slowdnsxc/
 
