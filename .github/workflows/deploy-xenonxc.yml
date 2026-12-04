@@ -1,0 +1,54 @@
+name: Deploy slowdnsxc server binary to xenonxc packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout slowdnsxc (source)
+        uses: actions/checkout@v4
+        with:
+          repository: valvatacea/slowdnsxc
+          path: slowdnsxc-src
+          ref: ${{ github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build slowdnsxc server binary (linux/amd64)
+        run: |
+          cd slowdnsxc-src/dnstt-server
+          GOOS=linux GOARCH=amd64 go build -o ../../slowdnsxc-server .
+
+      - name: Checkout xenonxc (target)
+        uses: actions/checkout@v4
+        with:
+          repository: valvatacea/xenonxc
+          path: xenonxc-target
+          token: ${{ secrets.XENONXC_PAT }}
+
+      - name: Copy binary to packages/slowdnsxc/
+        run: |
+          mkdir -p xenonxc-target/packages/slowdnsxc
+          cp slowdnsxc-server xenonxc-target/packages/slowdnsxc/slowdnsxc
+          chmod +x xenonxc-target/packages/slowdnsxc/slowdnsxc
+
+      - name: Commit and push to xenonxc
+        run: |
+          cd xenonxc-target
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add packages/slowdnsxc/slowdnsxc
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "chore: update slowdnsxc server binary from slowdnsxc ${{ github.ref }}"
+          git push origin main
