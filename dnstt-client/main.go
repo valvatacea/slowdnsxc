@@ -65,11 +65,11 @@ import (
 const idleTimeout = 2 * time.Minute
 
 // clientRecordTypeDNS is the DNS resource record type the client expects in answers.
-// Only used when clientAutoMode is false.
+// Only used when clientDefaultMode is false.
 var clientRecordTypeDNS = dns.RRTypeTXT
-// clientAutoMode makes the client accept answers with any record type,
+// clientDefaultMode makes the client accept answers with any record type,
 // and queries with type A by default.
-var clientAutoMode = false
+var clientDefaultMode = false
 
 // dnsNameCapacity returns the number of bytes remaining for encoded data after
 // including domain in a DNS name.
@@ -293,11 +293,11 @@ Known TLS fingerprints for -utls are:
 	flag.StringVar(&utlsDistribution, "utls",
 		"4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13",
 		"choose TLS fingerprint from weighted distribution")
-	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
+	flag.StringVar(&recordType, "record-type", "default", "DNS mode: default, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
 	flag.Parse()
 
-	clientAutoMode = (recordType == "auto")
-	if !clientAutoMode {
+	clientDefaultMode = (recordType == "default")
+	if !clientDefaultMode {
 		// Parse -record-type into clientRecordTypeDNS.
 		switch recordType {
 		case "A":
@@ -347,7 +347,7 @@ Known TLS fingerprints for -utls are:
 		case "SXC":
 			clientRecordTypeDNS = 77 // custom
 		default:
-			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
+			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use default, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
 			os.Exit(1)
 		}
 	}

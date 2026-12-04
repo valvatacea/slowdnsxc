@@ -98,11 +98,11 @@ var (
 	maxUDPPayload = 1280 - 40 - 8
 
 	// recordTypeDNS is the DNS resource record type used in answers.
-	// Only used when autoMode is false.
+	// Only used when defaultMode is false.
 	recordTypeDNS = dns.RRTypeTXT
-	// autoMode makes the server respond with the same QTYPE as the client's
+	// defaultMode makes the server respond with the same QTYPE as the client's
 	// query instead of forcing a single record type.
-	autoMode = false
+	defaultMode = false
 	// diagnosticsEnabled enables bounded dummy DNS path probes.
 	diagnosticsEnabled = false
 )
@@ -111,11 +111,11 @@ var (
 var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // answerType returns the DNS resource record type to use in answer sections.
-// When autoMode is enabled, it returns the question's type so the server
+// When defaultMode is enabled, it returns the question's type so the server
 // responds with the same type the client asked for. Otherwise it returns
 // the configured recordTypeDNS.
 func answerType(questionType uint16) uint16 {
-	if autoMode {
+	if defaultMode {
 		return questionType
 	}
 	return recordTypeDNS
@@ -468,7 +468,7 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 		return resp, nil
 	}
 
-	if !autoMode && question.Type != recordTypeDNS {
+	if !defaultMode && question.Type != recordTypeDNS {
 		// We only support QTYPE == record type.
 		resp.Flags |= dns.RcodeNameError
 		// No log message here; it's common for recursive resolvers to
@@ -921,12 +921,12 @@ Example:
 	flag.StringVar(&pubkeyFilename, "pubkey-file", "", "with -gen-key, write server public key to file")
 	flag.StringVar(&udpAddr, "udp", "", "UDP address to listen on (required)")
 	flag.BoolVar(&diagnostics, "diagnostics", false, "enable bounded dummy DNS path probes")
-	flag.StringVar(&recordType, "record-type", "auto", "DNS mode: auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
+	flag.StringVar(&recordType, "record-type", "default", "DNS mode: default, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC")
 	flag.Parse()
 
 	// Parse -record-type into recordTypeDNS.
-	autoMode = (recordType == "auto")
-	if !autoMode {
+	defaultMode = (recordType == "default")
+	if !defaultMode {
 		switch recordType {
 		case "A":
 			recordTypeDNS = dns.RRTypeA
@@ -975,7 +975,7 @@ Example:
 		case "SXC":
 			recordTypeDNS = 77 // custom
 		default:
-			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
+			fmt.Fprintf(os.Stderr, "invalid -record-type %q; use default, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
 			os.Exit(1)
 		}
 	}

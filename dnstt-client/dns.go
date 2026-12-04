@@ -119,7 +119,7 @@ func dnsResponsePayload(resp *dns.Message, domain dns.Name) []byte {
 		return nil
 	}
 
-	if !clientAutoMode && answer.Type != clientRecordTypeDNS {
+	if !clientDefaultMode && answer.Type != clientRecordTypeDNS {
 		// We only support TYPE == record type.
 		return nil
 	}
