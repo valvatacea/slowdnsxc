@@ -168,6 +168,42 @@ tunnel-server$ sudo ip6tables -I INPUT -p udp --dport 5300 -j ACCEPT
 tunnel-server$ sudo ip6tables -t nat -I PREROUTING -i eth0 -p udp --dport 53 -j REDIRECT --to-ports 5300
 ```
 
+## Firewall and routing (server)
+
+slowdnsxc runs entirely in userspace and does **not** create a TUN/TAP
+interface, so no special routing (`ip route`, `ip rule`) is needed on the
+server. Packets arrive on the public interface, are handled by the slowdnsxc
+UDP listener, and replies leave via the same interface using the system's
+default gateway.
+
+### Firewall rules
+
+Allow inbound UDP to the slowdnsxc listen port (e.g. 5300):
+```
+tunnel-server$ sudo iptables -I INPUT -p udp --dport 5300 -j ACCEPT
+tunnel-server$ sudo ip6tables -I INPUT -p udp --dport 5300 -j ACCEPT
+```
+
+If slowdnsxc listens on an unprivileged port (e.g. 5300) but clients send
+queries to external port 53, redirect external port 53 to the local port:
+```
+tunnel-server$ sudo iptables -t nat -I PREROUTING -i eth0 -p udp --dport 53 -j REDIRECT --to-ports 5300
+tunnel-server$ sudo ip6tables -t nat -I PREROUTING -i eth0 -p udp --dport 53 -j REDIRECT --to-ports 5300
+```
+Replace `eth0` with your actual public interface name (`ens3`, `ven0`, etc.).
+
+### Optional: disable connection tracking for DNS tunnel
+
+Some recursive resolvers and middleboxes track UDP connections, which can
+interfere with DNS tunneling. To bypass conntrack for slowdnsxc traffic:
+```
+tunnel-server$ sudo iptables -t raw -I PREROUTING -p udp --dport 53 -j NOTRACK
+tunnel-server$ sudo iptables -t raw -I OUTPUT -p udp --sport 53 -j NOTRACK
+```
+
+Client side requires no firewall or routing changes: the system handles
+outgoing DNS queries and incoming answers automatically.
+
 You need to also run something for the tunnel server to connect to. It
 can be a proxy server or anything else. For testing, you can use an
 Ncat listener:
