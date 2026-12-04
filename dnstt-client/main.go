@@ -340,7 +340,7 @@ Known TLS fingerprints for -utls are:
 	case "1FT2":
 		clientRecordTypeDNS = 255 // custom
 	case "SXC":
-		clientRecordTypeDNS = 65000 // custom
+		clientRecordTypeDNS = 77 // custom
 	default:
 		fmt.Fprintf(os.Stderr, "invalid -record-type %q; use auto, A, NS, CNAME, SOA, NULL, PTR, MX, TXT, AAAA, LOC, SRV, DNAME, SSHFP, DNSKEY, URI, CAA, ST, FT, RX, VX, 1F, 1FT2, SXC\n", recordType)
 		os.Exit(1)
