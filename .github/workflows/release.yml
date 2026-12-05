@@ -104,3 +104,22 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: false
+
+      - name: Generate changelog
+        run: |
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 ${{ github.ref }}^ 2>/dev/null || echo "")
+          if [ -z "$PREVIOUS_TAG" ]; then
+            echo "## Changelog" > changelog.md
+            git log --pretty=format:"- %s (%h)" >> changelog.md
+          else
+            echo "## Changelog" > changelog.md
+            git log ${PREVIOUS_TAG}..${{ github.ref }} --pretty=format:"- %s (%h)" >> changelog.md
+          fi
+          cat changelog.md
+
+      - name: Update release with changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG_NAME=${GITHUB_REF#refs/tags/}
+          gh release edit ${TAG_NAME} --notes-file changelog.md
