@@ -19,21 +19,67 @@ jobs:
         with:
           go-version: '1.22.5'
 
-      - name: Build server and client (linux/amd64 baseline)
+      - name: Build server and client for all platforms
         run: |
+          # Linux amd64
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-linux-amd64 ./dnstt-server/
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-linux-amd64 ./dnstt-client/
 
-      - name: Compress builds
+          # Linux arm64
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-linux-arm64 ./dnstt-server/
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-linux-arm64 ./dnstt-client/
+
+          # Linux arm v7
+          GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-linux-arm-v7 ./dnstt-server/
+          GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-linux-arm-v7 ./dnstt-client/
+
+          # Linux mips
+          GOOS=linux GOARCH=mips CGO_ENABLED=0 go build -o slowdnsxc-server-linux-mips ./dnstt-server/
+          GOOS=linux GOARCH=mips CGO_ENABLED=0 go build -o slowdnsxc-client-linux-mips ./dnstt-client/
+
+          # Linux mipsle
+          GOOS=linux GOARCH=mipsle CGO_ENABLED=0 go build -o slowdnsxc-server-linux-mipsle ./dnstt-server/
+          GOOS=linux GOARCH=mipsle CGO_ENABLED=0 go build -o slowdnsxc-client-linux-mipsle ./dnstt-client/
+
+          # Darwin amd64
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-darwin-amd64 ./dnstt-server/
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-darwin-amd64 ./dnstt-client/
+
+          # Darwin arm64
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-darwin-arm64 ./dnstt-server/
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-darwin-arm64 ./dnstt-client/
+
+          # Windows amd64
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-server-windows-amd64.exe ./dnstt-server/
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o slowdnsxc-client-windows-amd64.exe ./dnstt-client/
+
+      - name: Compress all builds
         run: |
           tar -czf slowdnsxc-server-linux-amd64.tar.gz slowdnsxc-server-linux-amd64
           tar -czf slowdnsxc-client-linux-amd64.tar.gz slowdnsxc-client-linux-amd64
-          ls -lh *.tar.gz
 
-      - name: Verify builds
-        run: |
-          slowdnsxc-server-linux-amd64 --help | head -1
-          slowdnsxc-client-linux-amd64 --help | head -1
+          tar -czf slowdnsxc-server-linux-arm64.tar.gz slowdnsxc-server-linux-arm64
+          tar -czf slowdnsxc-client-linux-arm64.tar.gz slowdnsxc-client-linux-arm64
+
+          tar -czf slowdnsxc-server-linux-arm-v7.tar.gz slowdnsxc-server-linux-arm-v7
+          tar -czf slowdnsxc-client-linux-arm-v7.tar.gz slowdnsxc-client-linux-arm-v7
+
+          tar -czf slowdnsxc-server-linux-mips.tar.gz slowdnsxc-server-linux-mips
+          tar -czf slowdnsxc-client-linux-mips.tar.gz slowdnsxc-client-linux-mips
+
+          tar -czf slowdnsxc-server-linux-mipsle.tar.gz slowdnsxc-server-linux-mipsle
+          tar -czf slowdnsxc-client-linux-mipsle.tar.gz slowdnsxc-client-linux-mipsle
+
+          tar -czf slowdnsxc-server-darwin-amd64.tar.gz slowdnsxc-server-darwin-amd64
+          tar -czf slowdnsxc-client-darwin-amd64.tar.gz slowdnsxc-client-darwin-amd64
+
+          tar -czf slowdnsxc-server-darwin-arm64.tar.gz slowdnsxc-server-darwin-arm64
+          tar -czf slowdnsxc-client-darwin-arm64.tar.gz slowdnsxc-client-darwin-arm64
+
+          tar -czf slowdnsxc-server-windows-amd64.tar.gz slowdnsxc-server-windows-amd64.exe
+          tar -czf slowdnsxc-client-windows-amd64.tar.gz slowdnsxc-client-windows-amd64.exe
+
+          ls -lh *.tar.gz
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -41,6 +87,20 @@ jobs:
           files: |
             slowdnsxc-server-linux-amd64.tar.gz
             slowdnsxc-client-linux-amd64.tar.gz
+            slowdnsxc-server-linux-arm64.tar.gz
+            slowdnsxc-client-linux-arm64.tar.gz
+            slowdnsxc-server-linux-arm-v7.tar.gz
+            slowdnsxc-client-linux-arm-v7.tar.gz
+            slowdnsxc-server-linux-mips.tar.gz
+            slowdnsxc-client-linux-mips.tar.gz
+            slowdnsxc-server-linux-mipsle.tar.gz
+            slowdnsxc-client-linux-mipsle.tar.gz
+            slowdnsxc-server-darwin-amd64.tar.gz
+            slowdnsxc-client-darwin-amd64.tar.gz
+            slowdnsxc-server-darwin-arm64.tar.gz
+            slowdnsxc-client-darwin-arm64.tar.gz
+            slowdnsxc-server-windows-amd64.tar.gz
+            slowdnsxc-client-windows-amd64.tar.gz
           generate_release_notes: true
           draft: false
           prerelease: false

@@ -23,10 +23,11 @@ jobs:
         with:
           go-version: '1.22.5'
 
-      - name: Build slowdnsxc server binary (linux/amd64 baseline)
+      - name: Build slowdnsxc server binary (linux/amd64 v1, maximum compatibility)
         run: |
           cd slowdnsxc-src/dnstt-server
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o slowdnsxc-server-linux-amd64 .
+          tar -czf slowdnsxc-server-linux-amd64.tar.gz slowdnsxc-server-linux-amd64
 
       - name: Checkout xenonxc (target)
         uses: actions/checkout@v4
@@ -34,11 +35,6 @@ jobs:
           repository: valvatacea/xenonxc
           path: xenonxc-target
           token: ${{ secrets.XENONXC_PAT }}
-
-      - name: Compress server binary into tar.gz
-        run: |
-          cd slowdnsxc-src/dnstt-server
-          tar -czf slowdnsxc-server-linux-amd64.tar.gz slowdnsxc-server-linux-amd64
 
       - name: Copy server tar.gz to bundle in xenonxc
         run: |

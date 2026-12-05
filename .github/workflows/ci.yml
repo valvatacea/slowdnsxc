@@ -18,10 +18,39 @@ jobs:
         with:
           go-version: '1.22.5'
 
-      - name: Build server and client
+      - name: Build server and client for all platforms
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-server ./dnstt-server/
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-client ./dnstt-client/
+          # Linux amd64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-server-linux-amd64 ./dnstt-server/
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -o /tmp/dnstt-client-linux-amd64 ./dnstt-client/
+
+          # Linux arm64
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-server-linux-arm64 ./dnstt-server/
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOAMD64=v1 go build -o /tmp/dnstt-client-linux-arm64 ./dnstt-client/
+
+          # Linux arm v7
+          GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-server-linux-arm-v7 ./dnstt-server/
+          GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-client-linux-arm-v7 ./dnstt-client/
+
+          # Linux mips
+          GOOS=linux GOARCH=mips CGO_ENABLED=0 go build -o /tmp/dnstt-server-linux-mips ./dnstt-server/
+          GOOS=linux GOARCH=mips CGO_ENABLED=0 go build -o /tmp/dnstt-client-linux-mips ./dnstt-client/
+
+          # Linux mipsle
+          GOOS=linux GOARCH=mipsle CGO_ENABLED=0 go build -o /tmp/dnstt-server-linux-mipsle ./dnstt-server/
+          GOOS=linux GOARCH=mipsle CGO_ENABLED=0 go build -o /tmp/dnstt-client-linux-mipsle ./dnstt-client/
+
+          # Darwin amd64
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-server-darwin-amd64 ./dnstt-server/
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-client-darwin-amd64 ./dnstt-client/
+
+          # Darwin arm64
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-server-darwin-arm64 ./dnstt-server/
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-client-darwin-arm64 ./dnstt-client/
+
+          # Windows amd64
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-server-windows-amd64.exe ./dnstt-server/
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOAMD64=v1 go build -o /tmp/dnstt-client-windows-amd64.exe ./dnstt-client/
 
       - name: Vet
         run: go vet ./...
