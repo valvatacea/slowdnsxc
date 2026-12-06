@@ -71,7 +71,7 @@ jobs:
           if [ "${{ matrix.goos }}" = "windows" ]; then
             BINARY="dnstt-server.exe"
           fi
-          go build -trimpath -ldflags="-s -w -extldflags '-static'" -o "$BINARY" ./dnstt-server
+          go build -trimpath -ldflags="-s -w" -o "$BINARY" ./dnstt-server
 
       - name: Package artifact
         id: package
