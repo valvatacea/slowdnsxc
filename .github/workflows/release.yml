@@ -8,6 +8,8 @@ on:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     strategy:
       matrix:
         include:
@@ -58,32 +60,6 @@ jobs:
         with:
           go-version: '1.21'
 
-      - name: Create release
-        id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.ref_name }}
-          release_name: Release ${{ github.ref_name }}
-          body: |
-            dnstt-server ${{ github.ref_name }}
-
-            Build statis tanpa libc (CGO_ENABLED=0, -extldflags '-static').
-
-            ## Perubahan
-            ${{ steps.changelog.outputs.changelog }}
-
-            Aset:
-            - linux/amd64: tar.gz
-            - linux/arm64: tar.gz
-            - linux/arm7: tar.gz
-            - darwin/amd64: tar.gz
-            - darwin/arm64: tar.gz
-            - windows/amd64: zip
-          draft: false
-          prerelease: false
-
       - name: Build dnstt-server
         env:
           GOOS: ${{ matrix.goos }}
@@ -111,12 +87,22 @@ jobs:
             echo "artifact=dnstt-server-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" >> $GITHUB_OUTPUT
           fi
 
+      - name: Create or update release
+        run: |
+          TAG="${{ github.ref_name }}"
+          CHANGELOG="${{ steps.changelog.outputs.changelog }}"
+          gh release create "$TAG" \
+            --title "Release $TAG" \
+            --notes "dnstt-server $TAG
+
+            Build statis tanpa libc (CGO_ENABLED=0, -extldflags '-static').
+
+            ## Perubahan
+            $CHANGELOG" \
+            --draft=false \
+            --prerelease=false || true
+
       - name: Upload artifact
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ${{ steps.package.outputs.artifact }}
-          asset_name: ${{ steps.package.outputs.artifact }}
-          asset_content_type: application/octet-stream
+        run: |
+          TAG="${{ github.ref_name }}"
+          gh release upload "$TAG" "${{ steps.package.outputs.artifact }}"
