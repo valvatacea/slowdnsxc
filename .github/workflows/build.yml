@@ -20,7 +20,7 @@ jobs:
 
       - name: Build dnstt-server
         run: |
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/dnstt-server ./dnstt-server
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/dnstt-server ./dnstt-server
 
       - name: Verify binary exists
         run: |
