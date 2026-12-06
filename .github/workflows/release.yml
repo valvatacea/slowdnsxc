@@ -34,6 +34,24 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          CURRENT_TAG="${GITHUB_REF_NAME}"
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || echo "")"
+
+          if [ -z "$PREVIOUS_TAG" ]; then
+            CHANGELOG="$(git log --format='- %s (%h)' "${CURRENT_TAG}")"
+          else
+            CHANGELOG="$(git log --format='- %s (%h)' "${PREVIOUS_TAG}..${CURRENT_TAG}")"
+          fi
+
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          printf '%s\n' "$CHANGELOG" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -52,6 +70,9 @@ jobs:
             dnstt-server ${{ GITHUB_REF_NAME }}
 
             Build statis tanpa libc (CGO_ENABLED=0, -extldflags '-static').
+
+            ## Perubahan
+            ${{ steps.changelog.outputs.changelog }}
 
             Aset:
             - linux/amd64: tar.gz
