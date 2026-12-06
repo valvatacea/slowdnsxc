@@ -40,7 +40,7 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          CURRENT_TAG="${GITHUB_REF_NAME}"
+          CURRENT_TAG="${{ github.ref_name }}"
           PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || echo "")"
 
           if [ -z "$PREVIOUS_TAG" ]; then
@@ -64,10 +64,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ GITHUB_REF_NAME }}
-          release_name: Release ${{ GITHUB_REF_NAME }}
+          tag_name: ${{ github.ref_name }}
+          release_name: Release ${{ github.ref_name }}
           body: |
-            dnstt-server ${{ GITHUB_REF_NAME }}
+            dnstt-server ${{ github.ref_name }}
 
             Build statis tanpa libc (CGO_ENABLED=0, -extldflags '-static').
 
@@ -100,7 +100,7 @@ jobs:
       - name: Package artifact
         id: package
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ github.ref_name }}"
           BINARY="dnstt-server"
           if [ "${{ matrix.goos }}" = "windows" ]; then
             BINARY="dnstt-server.exe"
