@@ -1,0 +1,101 @@
+name: Release multi-platform tar.gz
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: tar.gz
+          - goos: linux
+            goarch: arm64
+            ext: tar.gz
+          - goos: linux
+            goarch: arm
+            goarm: 7
+            ext: tar.gz
+          - goos: darwin
+            goarch: amd64
+            ext: tar.gz
+          - goos: darwin
+            goarch: arm64
+            ext: tar.gz
+          - goos: windows
+            goarch: amd64
+            ext: zip
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Create release
+        id: create_release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ GITHUB_REF_NAME }}
+          release_name: Release ${{ GITHUB_REF_NAME }}
+          body: |
+            dnstt-server ${{ GITHUB_REF_NAME }}
+
+            Build statis tanpa libc (CGO_ENABLED=0, -extldflags '-static').
+
+            Aset:
+            - linux/amd64: tar.gz
+            - linux/arm64: tar.gz
+            - linux/arm7: tar.gz
+            - darwin/amd64: tar.gz
+            - darwin/arm64: tar.gz
+            - windows/amd64: zip
+          draft: false
+          prerelease: false
+
+      - name: Build dnstt-server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: 0
+        run: |
+          BINARY="dnstt-server"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BINARY="dnstt-server.exe"
+          fi
+          go build -trimpath -ldflags="-s -w -extldflags '-static'" -o "$BINARY" ./dnstt-server
+
+      - name: Package artifact
+        id: package
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          BINARY="dnstt-server"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            BINARY="dnstt-server.exe"
+            zip "dnstt-server-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}.zip" "$BINARY"
+            echo "artifact=dnstt-server-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}.zip" >> $GITHUB_OUTPUT
+          else
+            tar czf "dnstt-server-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" "$BINARY"
+            echo "artifact=dnstt-server-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ${{ steps.package.outputs.artifact }}
+          asset_name: ${{ steps.package.outputs.artifact }}
+          asset_content_type: application/octet-stream
