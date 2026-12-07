@@ -1,0 +1,32 @@
+name: CI Build
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Build dnstt-server
+        run: |
+          CGO_ENABLED=0 GOFLAGS="-p=1" GOMAXPROCS=1 go build -trimpath -ldflags="-s -w" -o dnstt-server ./dnstt-server
+
+      - name: Build dnstt-client
+        run: |
+          CGO_ENABLED=0 GOFLAGS="-p=1" GOMAXPROCS=1 go build -trimpath -ldflags="-s -w" -o dnstt-client ./dnstt-client
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-binaries-linux-amd64
+          path: |
+            dnstt-server
+            dnstt-client
