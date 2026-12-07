@@ -128,9 +128,16 @@ func (s *socket) Write(p []byte) (int, error) {
 // newConfig instantiates configuration settings that are common to clients and
 // servers.
 func newConfig() noise.Config {
+	return newConfigP(noise.HandshakeNK)
+}
+
+// newConfigP is newConfig with an explicit handshake pattern. The base handshake is the
+// anonymous Noise_NK; the app lock uses Noise_KK so the client authenticates with the
+// 1FTunnel app static key (see sc_applock.go). The prologue is unchanged from upstream.
+func newConfigP(pattern noise.HandshakePattern) noise.Config {
 	return noise.Config{
 		CipherSuite: cipherSuite,
-		Pattern:     noise.HandshakeNK,
+		Pattern:     pattern,
 		Prologue:    []byte("dnstt 2020-04-13"),
 	}
 }
@@ -142,6 +149,13 @@ func NewClient(rwc io.ReadWriteCloser, serverPubkey []byte) (io.ReadWriteCloser,
 	config := newConfig()
 	config.Initiator = true
 	config.PeerStatic = serverPubkey
+	// App lock: authenticate as the 1FTunnel app with Noise_KK when the app keypair is
+	// baked and the client lock is on (see sc_applock.go). Otherwise this stays the
+	// anonymous NK handshake.
+	if kp, ok := scClientStaticKeypair(); ok {
+		config.Pattern = noise.HandshakeKK
+		config.StaticKeypair = kp
+	}
 	handshakeState, err := noise.NewHandshakeState(config)
 	if err != nil {
 		return nil, err
@@ -177,27 +191,52 @@ func NewClient(rwc io.ReadWriteCloser, serverPubkey []byte) (io.ReadWriteCloser,
 // returns after completing the handshake. It returns a non-nil error if there
 // is an error during the handshake.
 func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser, error) {
-	config := newConfig()
-	config.Initiator = false
-	config.StaticKeypair = noise.DHKey{
-		Private: serverPrivkey,
-		Public:  PubkeyFromPrivkey(serverPrivkey),
-	}
-	handshakeState, err := noise.NewHandshakeState(config)
-	if err != nil {
-		return nil, err
-	}
-
-	// -> e, es
+	// -> e, es (NK)  or  -> e, es, ss (KK, app lock)
 	msg, err := readMessage(rwc)
 	if err != nil {
 		return nil, err
 	}
-	payload, _, _, err := handshakeState.ReadMessage(nil, msg)
-	if err != nil {
-		return nil, err
+	// Try each accepted mode against the one first handshake message. App lock (Noise_KK)
+	// is tried first: the app public key is pre-shared on this side, and the message-1 tag
+	// verifies only when the client holds the app private key. Unless strict, the anonymous
+	// NK handshake is also accepted so earlier clients keep working during a rollout.
+	var handshakeState *noise.HandshakeState
+	var lastErr error
+	var gotPayload bool
+	for _, mode := range scServerModes() {
+		config := newConfigP(mode.pattern)
+		config.Initiator = false
+		config.StaticKeypair = noise.DHKey{
+			Private: serverPrivkey,
+			Public:  PubkeyFromPrivkey(serverPrivkey),
+		}
+		if mode.appLock {
+			config.PeerStatic = scAppPubkey()
+		}
+		hs, hsErr := noise.NewHandshakeState(config)
+		if hsErr != nil {
+			lastErr = hsErr
+			continue
+		}
+		payload, _, _, rdErr := hs.ReadMessage(nil, msg)
+		if rdErr != nil {
+			lastErr = rdErr
+			continue
+		}
+		if len(payload) != 0 {
+			gotPayload = true
+			continue
+		}
+		handshakeState = hs
+		break
 	}
-	if len(payload) != 0 {
+	if handshakeState == nil {
+		if gotPayload {
+			return nil, errors.New("unexpected client payload")
+		}
+		if lastErr != nil {
+			return nil, fmt.Errorf("handshake read (msgLen=%d): %w", len(msg), lastErr)
+		}
 		return nil, errors.New("unexpected client payload")
 	}
 

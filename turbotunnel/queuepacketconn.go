@@ -121,6 +121,7 @@ func (c *QueuePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	copy(buf, p)
 	select {
 	case c.remotes.SendQueue(addr) <- buf:
+		signalDataWake()
 		return len(buf), nil
 	default:
 		// Drop the outgoing packet if the send queue is full.
