@@ -51,7 +51,7 @@ jobs:
         with:
           go-version: '1.21'
 
-      - name: Build dnstt-server
+      - name: Build dnstt-server and dnstt-client
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -74,19 +74,33 @@ jobs:
             go build -ldflags="-s -w" -o "${CLIENT_OUT}" ./dnstt-client
           fi
 
-      - name: Package
+      - name: Package server
         run: |
           if [ "${{ matrix.ext }}" = "zip" ]; then
-            zip dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.zip dnstt-server.exe dnstt-client.exe
+            zip dnstt-server-${{ matrix.goos }}-${{ matrix.goarch }}.zip dnstt-server.exe
           else
-            tar czf dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz dnstt-server dnstt-client
+            tar czf dnstt-server-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz dnstt-server
           fi
 
-      - name: Upload artifact
+      - name: Package client
+        run: |
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            zip dnstt-client-${{ matrix.goos }}-${{ matrix.goarch }}.zip dnstt-client.exe
+          else
+            tar czf dnstt-client-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz dnstt-client
+          fi
+
+      - name: Upload server artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dnstt-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.ext }}
+          name: dnstt-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dnstt-server-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.ext }}
+
+      - name: Upload client artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-client-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dnstt-client-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.ext }}
 
   release:
     needs: build
