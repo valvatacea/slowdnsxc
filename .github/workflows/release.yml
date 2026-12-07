@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            goarm: ""
+            ext: tar.gz
+            trimpath: true
+          - goos: linux
+            goarch: arm64
+            goarm: ""
+            ext: tar.gz
+            trimpath: false
+          - goos: linux
+            goarch: arm
+            goarm: "7"
+            ext: tar.gz
+            trimpath: false
+          - goos: darwin
+            goarch: amd64
+            goarm: ""
+            ext: tar.gz
+            trimpath: false
+          - goos: darwin
+            goarch: arm64
+            goarm: ""
+            ext: tar.gz
+            trimpath: false
+          - goos: windows
+            goarch: amd64
+            goarm: ""
+            ext: zip
+            trimpath: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Build dnstt-server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: 0
+          GOFLAGS: "-p=1"
+          GOMAXPROCS: 1
+        run: |
+          SERVER_OUT="dnstt-server"
+          CLIENT_OUT="dnstt-client"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            SERVER_OUT="dnstt-server.exe"
+            CLIENT_OUT="dnstt-client.exe"
+          fi
+          if [ "${{ matrix.trimpath }}" = "true" ]; then
+            go build -trimpath -ldflags="-s -w" -o "${SERVER_OUT}" ./dnstt-server
+            go build -trimpath -ldflags="-s -w" -o "${CLIENT_OUT}" ./dnstt-client
+          else
+            go build -ldflags="-s -w" -o "${SERVER_OUT}" ./dnstt-server
+            go build -ldflags="-s -w" -o "${CLIENT_OUT}" ./dnstt-client
+          fi
+
+      - name: Package
+        run: |
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            zip dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.zip dnstt-server.exe dnstt-client.exe
+          else
+            tar czf dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz dnstt-server dnstt-client
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dnstt-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.ext }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CURRENT_TAG="${GITHUB_REF_NAME}"
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || echo "")"
+          if [ -z "$PREVIOUS_TAG" ]; then
+            CHANGELOG="$(git log --format='- %s (%h)' "${CURRENT_TAG}")"
+          else
+            CHANGELOG="$(git log --format='- %s (%h)' "${PREVIOUS_TAG}..${CURRENT_TAG}")"
+          fi
+
+          gh release create "${CURRENT_TAG}" \
+            --title "${CURRENT_TAG}" \
+            --notes "$CHANGELOG" \
+            release-assets/*
