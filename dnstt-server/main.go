@@ -41,7 +41,6 @@ package main
 import (
 	"bytes"
 	"encoding/base32"
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -66,6 +65,10 @@ const (
 
 	// How to set the TTL field in Answer resource records.
 	responseTTL = 60
+
+	// rrTypeNULL (RFC 1035 3.3.10): raw bytes in RDATA, no character-string
+	// chunking. Clients with record type NULL send QTYPE=NULL; answer in kind.
+	rrTypeNULL = 10
 
 	// How long we may wait for downstream data before sending an empty
 	// response. If another query comes in while we are waiting, we'll send
@@ -190,7 +193,7 @@ func readKeyFromFile(filename string) ([]byte, error) {
 
 // handleStream bidirectionally connects a client stream with a TCP socket
 // addressed by upstream.
-func handleStream(stream *smux.Stream, upstream string, conv uint32) error {
+func handleStream(stream *smux.Stream, upstream string, conv uint32, clientID string, head ...[]byte) error {
 	dialer := net.Dialer{
 		Timeout: upstreamDialTimeout,
 	}
@@ -200,12 +203,23 @@ func handleStream(stream *smux.Stream, upstream string, conv uint32) error {
 	}
 	defer upstreamConn.Close()
 	upstreamTCPConn := upstreamConn.(*net.TCPConn)
+	tracked := scTrackStream(upstreamTCPConn, clientID)
+	defer scUntrackStream(tracked)
+	// sc-fast25: byte yang sudah dibaca untuk mengenali stream seal.
+	for _, h := range head {
+		if len(h) == 0 {
+			continue
+		}
+		if _, err := scSessionWriter(upstreamTCPConn, tracked).Write(h); err != nil {
+			return fmt.Errorf("stream %08x:%d write upstream: %v", conv, stream.ID(), err)
+		}
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(stream, upstreamTCPConn)
+		_, err := io.Copy(scStreamWriter(stream, tracked), upstreamTCPConn)
 		if err == io.EOF {
 			// smux Stream.Write may return io.EOF.
 			err = nil
@@ -218,7 +232,7 @@ func handleStream(stream *smux.Stream, upstream string, conv uint32) error {
 	}()
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(upstreamTCPConn, stream)
+		_, err := io.Copy(scSessionWriter(upstreamTCPConn, tracked), stream)
 		if err == io.EOF {
 			// smux Stream.WriteTo may return io.EOF.
 			err = nil
@@ -236,11 +250,15 @@ func handleStream(stream *smux.Stream, upstream string, conv uint32) error {
 // acceptStreams wraps a KCP session in a Noise channel and an smux.Session,
 // then awaits smux streams. It passes each stream to handleStream.
 func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error {
-	// Put a Noise channel on top of the KCP conn.
+	// Put a Noise channel on top of the KCP conn. SC: handshake wajib selesai
+	// sebelum tenggat; sesi dari paket sampah tidak boleh hidup selamanya.
+	handshakeDeadline := time.Now().Add(scHandshakeTimeout)
+	conn.SetReadDeadline(handshakeDeadline)
 	rw, err := noise.NewServer(conn, privkey)
 	if err != nil {
-		return err
+		return scHandshakeError(err, handshakeDeadline)
 	}
+	conn.SetReadDeadline(time.Time{})
 
 	// Put an smux session on top of the encrypted Noise channel.
 	smuxConfig := smux.DefaultConfig()
@@ -268,7 +286,11 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 				log.Printf("end stream %08x:%d", conn.GetConv(), stream.ID())
 				stream.Close()
 			}()
-			err := handleStream(stream, upstream, conn.GetConv())
+			clientID := ""
+			if cid, ok := conn.RemoteAddr().(turbotunnel.ClientID); ok {
+				clientID = fmt.Sprintf("%x", cid[:])
+			}
+			err := scHandleStream(conn, stream, upstream, clientID)
 			if err != nil {
 				log.Printf("stream %08x:%d handleStream: %v", conn.GetConv(), stream.ID(), err)
 			}
@@ -276,9 +298,83 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 	}
 }
 
+// clientEdns records the EDNS UDP payload size each tunnel client advertised,
+// keyed by ClientID (turbotunnel also uses ClientID as the KCP remote address).
+// acceptSessions reads it to pick a per-session KCP MTU: a client that
+// advertised a large buffer gets large, fast segments, while a small-buffer
+// client still gets one segment per DNS response. Entries drop when the
+// session ends, and the map is capped so query floods cannot grow it forever.
+var (
+	clientEdnsMu sync.Mutex
+	clientEdns   = make(map[turbotunnel.ClientID]int)
+ clientKinds = make(map[turbotunnel.ClientID]uint16)
+)
+
+const clientEdnsMax = 8192
+
+func clientEdnsRecord(cid turbotunnel.ClientID, size int, kinds ...uint16) bool {
+	clientEdnsMu.Lock()
+	scEdnsSweepIfFull(cid)
+	if cur, ok := clientEdns[cid]; ok {
+		if size > cur {
+			clientEdns[cid] = size
+		}
+		if len(kinds) != 0 {
+			scNoteKindLocked(cid, kinds[0])
+		}
+	} else if len(clientEdns) < clientEdnsMax {
+		clientEdns[cid] = size
+        if len(kinds) != 0 { clientKinds[cid] = kinds[0] }
+		if len(kinds) > 1 && kinds[1] == scRouteXray {
+			clientRoute[cid] = scRouteXray
+		}
+	}
+	scEdnsMarkSeen(cid)
+	watch := scSizeWatchLocked(cid)
+	clientEdnsMu.Unlock()
+	return watch
+}
+
+func clientEdnsSize(cid turbotunnel.ClientID) int {
+	clientEdnsMu.Lock()
+	n := clientEdns[cid]
+	clientEdnsMu.Unlock()
+	return n
+}
+
+func clientEdnsForget(cid turbotunnel.ClientID) {
+	clientEdnsMu.Lock()
+	delete(clientEdns, cid)
+ delete(clientKinds, cid)
+	delete(clientMixed, cid)
+	delete(clientGrown, cid)
+	delete(clientSeen, cid)
+	delete(clientSize, cid)
+	delete(clientRoute, cid)
+	clientEdnsMu.Unlock()
+}
+
+// kcpWindow is the KCP window (in packets) per session. It defaults to the
+// turbotunnel queue half-depth but can be lowered on a small VPS via the
+// SLOWDNS_KCP_WINDOW env var, so a larger per-session MTU does not multiply
+// RAM when many clients connect at once.
+func kcpWindow() int {
+	if s := os.Getenv("SLOWDNS_KCP_WINDOW"); s != "" {
+		var n int
+		if _, err := fmt.Sscanf(s, "%d", &n); err == nil && n >= 128 && n <= 16384 {
+			return n
+		}
+	}
+	return turbotunnel.QueueSize / 2
+}
+
 // acceptSessions listens for incoming KCP connections and passes them to
-// acceptStreams.
-func acceptSessions(ln *kcp.Listener, privkey []byte, mtu int, upstream string) error {
+// acceptStreams. mtu is the fallback (512-floor) MTU for a client we have not
+// seen a query from yet; mtuCeil caps the per-session MTU chosen from each
+// client's advertised EDNS buffer.
+func acceptSessions(ln *kcp.Listener, privkey []byte, mtu, mtuCeil int, upstream string) error {
+	kcpTuning := scLoadKCPTuning()
+	scLoadSessionGuard()
 	for {
 		conn, err := ln.AcceptKCP()
 		if err != nil {
@@ -294,22 +390,52 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu int, upstream string) 
 		// Disable the dynamic congestion window (limit only by the
 		// maximum of local and remote static windows).
 		conn.SetNoDelay(
-			0, // default nodelay
-			0, // default interval
-			0, // default resend
-			1, // nc=1 => congestion window off
+			1,  // nodelay on (fast flush)
+			kcpTuning.interval, // SLOWDNS_KCP_INTERVAL, default 10 ms
+			2,  // fast resend after 2 dup-acks
+			1,  // nc=1 => congestion window off
 		)
-		conn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
-		if rc := conn.SetMtu(mtu); !rc {
+		// SLOWDNS_KCP_ACK_NODELAY=1: ACK dikirim segera untuk tiap paket masuk.
+		conn.SetACKNoDelay(kcpTuning.ackNoDelay)
+		// Per-session window (tunable) and MTU. The MTU is sized to the EDNS
+		// buffer this client advertised, so capable clients get large segments.
+		win := kcpWindow()
+		conn.SetWindowSize(win, win)
+		permtu := mtu
+		edns := 0
+		if cid, ok := conn.RemoteAddr().(turbotunnel.ClientID); ok {
+			edns = clientEdnsSize(cid)
+            clientEdnsMu.Lock()
+            kind := clientKinds[cid]
+            clientEdnsMu.Unlock()
+            if kind != 0 && kind != dns.RRTypeTXT && kind != rrTypeNULL {
+                // Fixed for the lifetime of the ClientID; never shrink a live KCP session.
+                permtu = dns.TunnelCapacity(kind, 512, 255) - 2
+                if kind == 1 { permtu = dns.TunnelCapacity(kind, 1232, 255) - 2 }
+                edns = 0
+            }
+			// sc-fast11: EDNS di query bisa milik resolver, jadi MTU awal
+			// TXT/NULL tetap kapasitas respons 512 byte. MTU naik setelah
+			// klien terbukti menerima respons lebih besar (sc_size.go).
+		}
+		if permtu > mtuCeil {
+			permtu = mtuCeil
+		}
+		if rc := conn.SetMtu(permtu); !rc {
 			panic(rc)
 		}
+		scSizeAttach(conn, permtu)
+		log.Printf("session %08x edns %d mtu %d win %d", conn.GetConv(), edns, permtu, win)
 		go func() {
 			defer func() {
 				log.Printf("end session %08x", conn.GetConv())
+				if cid, ok := conn.RemoteAddr().(turbotunnel.ClientID); ok {
+					clientEdnsForget(cid)
+				}
 				conn.Close()
 			}()
 			err := acceptStreams(conn, privkey, upstream)
-			if err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			if err != nil && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, errSCHandshakeTimeout) {
 				log.Printf("session %08x acceptStreams: %v", conn.GetConv(), err)
 			}
 		}()
@@ -387,7 +513,7 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 			// "If a query message with more than one OPT RR is
 			// received, a FORMERR (RCODE=1) MUST be returned."
 			resp.Flags |= dns.RcodeFormatError
-			log.Printf("FORMERR: more than one OPT RR")
+			scLogf("FORMERR: more than one OPT RR")
 			return resp, nil
 		}
 		resp.Additional = append(resp.Additional, dns.RR{
@@ -407,7 +533,7 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 			// RCODE=BADVERS."
 			resp.Flags |= dns.ExtendedRcodeBadVers & 0xf
 			additional.TTL = (dns.ExtendedRcodeBadVers >> 4) << 24
-			log.Printf("BADVERS: EDNS version %d != 0", version)
+			scLogf("BADVERS: EDNS version %d != 0", version)
 			return resp, nil
 		}
 
@@ -424,7 +550,7 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 	// There must be exactly one question.
 	if len(query.Question) != 1 {
 		resp.Flags |= dns.RcodeFormatError
-		log.Printf("FORMERR: too few or too many questions (%d)", len(query.Question))
+		scLogf("FORMERR: too few or too many questions (%d)", len(query.Question))
 		return resp, nil
 	}
 	question := query.Question[0]
@@ -432,11 +558,11 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 	// all that comes before the domain if it does. If it does not, we will
 	// return RcodeNameError below, but prefer to return RcodeFormatError
 	// for payload size if that applies as well.
-	prefix, ok := question.Name.TrimSuffix(domain)
+	prefix, ok := scTrimTunnelDomain(question.Name, domain)
 	if !ok {
 		// Not a name we are authoritative for.
 		resp.Flags |= dns.RcodeNameError
-		log.Printf("NXDOMAIN: not authoritative for %s", question.Name)
+		scLogf("NXDOMAIN: not authoritative for %s", question.Name)
 		return resp, nil
 	}
 	resp.Flags |= 0x0400 // AA = 1
@@ -444,12 +570,12 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 	if query.Opcode() != 0 {
 		// We don't support OPCODE != QUERY.
 		resp.Flags |= dns.RcodeNotImplemented
-		log.Printf("NOTIMPL: unrecognized OPCODE %d", query.Opcode())
+		scLogf("NOTIMPL: unrecognized OPCODE %d", query.Opcode())
 		return resp, nil
 	}
 
-	if question.Type != dns.RRTypeTXT {
-		// We only support QTYPE == TXT.
+	if !dns.TunnelType(question.Type) {
+		// We only support QTYPE == TXT or NULL.
 		resp.Flags |= dns.RcodeNameError
 		// No log message here; it's common for recursive resolvers to
 		// send NS or A queries when the client only asked for a TXT. I
@@ -459,28 +585,24 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 		return resp, nil
 	}
 
-	encoded := bytes.ToUpper(bytes.Join(prefix, nil))
-	payload := make([]byte, base32Encoding.DecodedLen(len(encoded)))
+	encoded, payload := scJoinUpperDecodeBuf(prefix)
 	n, err := base32Encoding.Decode(payload, encoded)
 	if err != nil {
 		// Base32 error, make like the name doesn't exist.
 		resp.Flags |= dns.RcodeNameError
-		log.Printf("NXDOMAIN: base32 decoding: %v", err)
+		scLogf("NXDOMAIN: base32 decoding: %v", err)
 		return resp, nil
 	}
 	payload = payload[:n]
 
-	// We require clients to support EDNS(0) with a minimum payload size;
-	// otherwise we would have to set a small KCP MTU (only around 200
-	// bytes). https://tools.ietf.org/html/rfc6891#section-7 "If there is a
-	// problem with processing the OPT record itself, such as an option
-	// value that is badly formatted or that includes out-of-range values, a
-	// FORMERR MUST be returned."
-	if payloadSize < maxUDPPayload {
-		resp.Flags |= dns.RcodeFormatError
-		log.Printf("FORMERR: requester payload size %d is too small (minimum %d)", payloadSize, maxUDPPayload)
-		return resp, nil
-	}
+	// Accept any EDNS buffer (clamped to >= 512 above); KCP MTU floors at the
+	// 512 minimum and sendLoop sizes each response to the requester's buffer.
+	capacitySize := payloadSize
+    if capacitySize > maxUDPPayload { capacitySize = maxUDPPayload }
+    if len(payload) >= 8 && ((question.Type == 1 && capacitySize < 1232) || dns.TunnelCapacity(question.Type, capacitySize, 255) < 52) {
+        resp.Flags |= dns.RcodeFormatError
+        return resp, nil
+    }
 
 	return resp, payload
 }
@@ -494,6 +616,10 @@ type record struct {
 	Resp     *dns.Message
 	Addr     net.Addr
 	ClientID turbotunnel.ClientID
+	Size     int
+	Conn     net.PacketConn // soket asal query (nil = soket utama sendLoop)
+	Dup      uint64         // kunci salinan query (sc-fast17), 0 = tidak dilacak
+	Parked   bool           // sc-fast24: pernah diparkir; dijawab tanpa menunggu
 }
 
 // recvLoop repeatedly calls dnsConn.ReadFrom, extracts the packets contained in
@@ -501,26 +627,47 @@ type record struct {
 // a query calls for a response, constructs a partial response and passes it to
 // sendLoop over ch.
 func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch chan<- *record) error {
+	rd := scNewPacketReader(dnsConn)
 	for {
-		var buf [4096]byte
-		n, addr, err := dnsConn.ReadFrom(buf[:])
+		pkt, addr, err := rd.read()
 		if err != nil {
 			return err
 		}
 
 		// Got a UDP packet. Try to parse it as a DNS message.
-		query, err := dns.MessageFromWireFormat(buf[:n])
+		query, err := scParseQuery(pkt)
 		if err != nil {
-			log.Printf("cannot parse DNS query: %v", err)
+			scLogf("cannot parse DNS query: %v", err)
 			continue
 		}
 
+		if scHC != nil && scHC.forward(&query, pkt, dnsConn, addr) {
+			continue
+		}
 		resp, payload := responseFor(&query, domain)
+		// Jalur yang OFF: NXDOMAIN tanpa sesi KCP (hemat CPU).
+		route := scQueryRoute(&query, domain)
+		if route == scRouteRefused {
+			if resp != nil && resp.Rcode() == dns.RcodeNoError {
+				resp.Flags |= dns.RcodeNameError
+			}
+			payload = nil
+		}
+		size := requesterPayloadSize(&query)
 		// Extract the ClientID from the payload.
 		var clientID turbotunnel.ClientID
-		n = copy(clientID[:], payload)
+		n := copy(clientID[:], payload)
 		payload = payload[n:]
+		var dupKey uint64
+		if n == len(clientID) && resp != nil && resp.Rcode() == dns.RcodeNoError {
+			// Salinan query dari resolver dijawab dengan byte yang sama (sc_dupq.go).
+			var handled bool
+			if dupKey, handled = scDupCheck(pkt, &query, dnsConn, addr, size); handled {
+				continue
+			}
+		}
 		if n == len(clientID) {
+			watch := clientEdnsRecord(clientID, size, query.Question[0].Type, uint16(route))
 			// Discard padding and pull out the packets contained in
 			// the payload.
 			r := bytes.NewReader(payload)
@@ -529,6 +676,9 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 				if err != nil {
 					break
 				}
+				if watch {
+					scSizeCheckClient(clientID, p)
+				}
 				// Feed the incoming packet to KCP.
 				ttConn.QueueIncoming(p, clientID)
 			}
@@ -536,17 +686,84 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 			// Payload is not long enough to contain a ClientID.
 			if resp != nil && resp.Rcode() == dns.RcodeNoError {
 				resp.Flags |= dns.RcodeNameError
-				log.Printf("NXDOMAIN: %d bytes are too short to contain a ClientID", n)
+				scLogf("NXDOMAIN: %d bytes are too short to contain a ClientID", n)
 			}
 		}
 		// If a response is called for, pass it to sendLoop via the channel.
 		if resp != nil {
 			select {
-			case ch <- &record{resp, addr, clientID}:
+			case ch <- &record{resp, addr, clientID, size, dnsConn, dupKey, false}:
 			default:
+				// Antrean jawaban penuh: query tidak dijawab (dihitung).
+				scRecordDropped()
+				scDupForget(dupKey)
 			}
 		}
 	}
+}
+
+// requesterPayloadSize returns the requester's advertised EDNS UDP payload
+// size, clamped to [512, maxUDPPayload].
+func requesterPayloadSize(query *dns.Message) int {
+	size := 512
+	for _, rr := range query.Additional {
+		if rr.Type == dns.RRTypeOPT {
+			if int(rr.Class) > size {
+				size = int(rr.Class)
+			}
+			break
+		}
+	}
+	if size < 512 {
+		size = 512
+	}
+	if size > maxUDPPayload {
+		size = maxUDPPayload
+	}
+	return size
+}
+
+// maxPayloadForResponse returns the largest inner-payload length whose
+// encoding in resp.Answer[0] keeps the message within sizeCap, for this
+// response's actual name and record type.
+func maxPayloadForResponse(resp *dns.Message, sizeCap int) int {
+	if len(resp.Answer) == 0 {
+		return 0
+	}
+	if kind := resp.Answer[0].Type; kind != dns.RRTypeTXT && kind != rrTypeNULL {
+        nameLen := 1
+        for _, label := range resp.Question[0].Name { nameLen += len(label)+1 }
+        return dns.TunnelCapacity(kind, sizeCap, nameLen)
+    }
+    saved := resp.Answer[0].Data
+	defer func() { resp.Answer[0].Data = saved }()
+	// One serialization with empty RDATA gives the fixed overhead; the
+	// payload length is then solved arithmetically (the old code binary-
+	// searched, re-serializing the whole message ~log2(sizeCap) times).
+	resp.Answer[0].Data = nil
+	overhead, ok := scResponseOverhead(resp)
+	if !ok {
+		buf, err := resp.WireFormat()
+		if err != nil {
+			return 0
+		}
+		overhead = len(buf)
+	}
+	avail := sizeCap - overhead
+	if avail <= 0 {
+		return 0
+	}
+	if resp.Answer[0].Type == rrTypeNULL {
+		// NULL RDATA is raw: each payload byte adds exactly one wire byte.
+		return avail
+	}
+	// TXT splits payload into 255-byte character-strings, each with a 1-byte
+	// length prefix: L payload bytes encode to L + ceil(L/255) wire bytes.
+	l := avail
+	for l > 0 && l+(l+254)/255 > avail {
+		l--
+	}
+	return l
 }
 
 // sendLoop repeatedly receives records from ch. Those that represent an error
@@ -555,18 +772,44 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 // fit while keeping the total size under maxEncodedPayload, then sends it.
 func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-chan *record, maxEncodedPayload int) error {
 	var nextRec *record
+	// Satu timer untuk semua query, dibuat berhenti.
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	w := scNewPacketWriter()
+	park := scNewParker(ttConn, scParkDurationFromEnv())
+	log.Printf("query parking %v", time.Duration(park.dur))
 	for {
 		rec := nextRec
 		nextRec = nil
 
 		if rec == nil {
+			// Query parkir yang kini punya data atau sudah habis waktunya dulu.
+			rec = park.ready()
+		}
+		if rec == nil {
 			var ok bool
-			rec, ok = <-ch
+			select {
+			case rec, ok = <-ch:
+			default:
+				// Tidak ada query menunggu: kirim batch tertunda dulu.
+				if err := w.flush(); err != nil {
+					return err
+				}
+				rec, ok = park.wait(ch)
+			}
 			if !ok {
 				break
 			}
+			if rec == nil {
+				continue
+			}
+		}
+		if park.take(rec) {
+			continue
 		}
 
+		var scPayload []byte
+		scProbe := 0
 		if rec.Resp.Rcode() == dns.RcodeNoError && len(rec.Resp.Question) == 1 {
 			// If it's a non-error response, we can fill the Answer
 			// section with downstream packets.
@@ -584,17 +827,22 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 			}
 
 			var payload bytes.Buffer
-			limit := maxEncodedPayload
+			plan := scSizeCaps(rec)
+			limit := maxPayloadForResponse(rec.Resp, plan.base)
+			probeLimit, probeExtra, probing := 0, 0, false
+			if plan.probe > plan.base {
+				probeLimit = maxPayloadForResponse(rec.Resp, plan.probe)
+				probeExtra = probeLimit - limit
+			}
 			// We loop and bundle as many packets from OutgoingQueue
 			// into the response as will fit. Any packet that would
 			// overflow the capacity of the DNS response, we stash
 			// to be bundled into a future response.
-			timer := time.NewTimer(maxResponseDelay)
-			timerExpired := false
+			// waiting = timer sedang jalan untuk query ini.
+			waiting, first := false, true
 			for {
 				var p []byte
-				unstash := ttConn.Unstash(rec.ClientID)
-				outgoing := ttConn.OutgoingQueue(rec.ClientID)
+				unstash, outgoing, wake := ttConn.PeekQueues(rec.ClientID)
 				// Prioritize taking a packet first from the
 				// stash, then from the outgoing queue, then
 				// finally check for the expiration of the timer
@@ -607,12 +855,29 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 					case p = <-unstash:
 					case p = <-outgoing:
 					default:
+						if !first || rec.Parked {
+							// Query parkir (sc-fast24) tidak menunggu.
+							// Paket kedua dst. harus sudah tersedia
+							// (p kosong = respons ini selesai).
+							break
+						}
+						if !waiting {
+							// Akan menunggu: kirim batch tertunda dulu.
+							if err := w.flush(); err != nil {
+								return err
+							}
+							timer.Reset(maxResponseDelay)
+							waiting = true
+						}
 						select {
 						case p = <-unstash:
 						case p = <-outgoing:
 						case <-timer.C:
-							timerExpired = true
+							waiting = false
 						case nextRec = <-ch:
+						case <-wake:
+							// Antrean kirim baru dibuat: ambil ulang, timer tetap jalan.
+							continue
 						}
 					}
 				}
@@ -620,25 +885,24 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 				// only. The second and later packets must be
 				// immediately available or they will be omitted
 				// from this bundle.
-				if !timerExpired && !timer.Stop() {
-					<-timer.C
-				}
-				timer.Reset(0)
-				timerExpired = false
-
 				if len(p) == 0 {
 					// timer expired or receive on ch, we
 					// are done with this response.
 					break
 				}
+				first = false
 
 				limit -= 2 + len(p)
+				if payload.Len() == 0 && limit < 0 && (scGrowKind(rec.Resp.Question[0].Type) || scClientGrown(rec.ClientID)) {
+					_ = ttConn.Stash(p, rec.ClientID)
+					break
+				}
 				if payload.Len() == 0 {
 					// No packet length check for the first
 					// packet; if it's too large, we allow
 					// it to be truncated and dropped by the
 					// receiver.
-				} else if limit < 0 {
+				} else if limit < 0 && !scSizeExtend(&limit, &probeExtra, &probing, p, plan.fresh) {
 					// Stash this packet to send in the next
 					// response.
 					ttConn.Stash(p, rec.ClientID)
@@ -647,43 +911,67 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 				if int(uint16(len(p))) != len(p) {
 					panic(len(p))
 				}
-				binary.Write(&payload, binary.BigEndian, uint16(len(p)))
+				payload.WriteByte(byte(len(p) >> 8))
+				payload.WriteByte(byte(len(p)))
 				payload.Write(p)
 			}
-			if !timerExpired && !timer.Stop() {
-				<-timer.C
+			// Timer yang belum diterima dihentikan (Go >= 1.23: nilai
+			// basi tidak pernah terkirim; sebelumnya dikuras di sini).
+			if waiting && !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
 
-			rec.Resp.Answer[0].Data = dns.EncodeRDataTXT(payload.Bytes())
+            if !probing && probeLimit > 0 && scPayloadHasFreshPush(payload.Bytes(), plan.fresh) {
+                probing = true
+            }
+            if probing {
+                scSizePad(&payload, probeLimit)
+                scProbe = plan.probe
+            }
+            if probing || plan.track {
+                scPayload = payload.Bytes()
+            }
+            answers, encodeErr := dns.TunnelAnswers(rec.Resp.Question[0], responseTTL, payload.Bytes())
+            if encodeErr != nil { continue }
+            rec.Resp.Answer = answers
+            park.touch(rec.ClientID)
 		}
 
-		buf, err := rec.Resp.WireFormat()
+		buf, err := scResponseWireFormat(rec.Resp)
 		if err != nil {
-			log.Printf("resp WireFormat: %v", err)
+			scLogf("resp WireFormat: %v", err)
 			continue
 		}
 		// Truncate if necessary.
 		// https://tools.ietf.org/html/rfc1035#section-4.1.1
 		if len(buf) > maxUDPPayload {
-			log.Printf("truncating response of %d bytes to max of %d", len(buf), maxUDPPayload)
+			scLogf("truncating response of %d bytes to max of %d", len(buf), maxUDPPayload)
 			buf = buf[:maxUDPPayload]
 			buf[2] |= 0x02 // TC = 1
 		}
 
-		// Now we actually send the message as a UDP packet.
-		_, err = dnsConn.WriteTo(buf, rec.Addr)
-		if err != nil {
-			// net.ErrClosed means we'll never be able to send on
-			// dnsConn, so terminate the loop. Treat all other
-			// errors as temporary and simply log them.
-			if errors.Is(err, net.ErrClosed) {
-				return err
-			}
-			log.Printf("WriteTo error: %v", err)
-			continue
+		if scPayload != nil {
+			scSizeSent(rec.ClientID, scPayload, len(buf), scProbe)
+		}
+		// Simpan jawaban ini untuk salinan query yang sama, lalu jawab
+		// salinan yang sudah menunggu (sc_dupq.go).
+		scDupAnswered(rec.Dup, buf)
+		// Now we actually send the message as a UDP packet, from the
+		// socket that received the query (sc-fast13). Without batch
+		// this is a plain WriteTo; errors other than a closed socket
+		// are logged (rate-limited) and the packet is skipped.
+		conn := rec.Conn
+		if conn == nil {
+			conn = dnsConn
+		}
+		if err := w.send(conn, buf, rec.Addr); err != nil {
+			return err
 		}
 	}
-	return nil
+	return w.flush()
 }
 
 // computeMaxEncodedPayload computes the maximum amount of downstream TXT RR
@@ -774,8 +1062,13 @@ func computeMaxEncodedPayload(limit int) int {
 	return low
 }
 
-func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketConn) error {
+func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketConn, extraConns ...net.PacketConn) error {
 	defer dnsConn.Close()
+	for _, c := range extraConns {
+		defer c.Close()
+	}
+	stopMonitor := scStartSessionMonitor()
+	defer stopMonitor()
 
 	log.Printf("pubkey %x", noise.PubkeyFromPrivkey(privkey))
 
@@ -786,9 +1079,20 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 	// global maximum which no packet will exceed. We choose that maximum to
 	// keep the UDP payload size under maxUDPPayload, even in the worst case
 	// of a maximum-length name in the query's Question section.
-	maxEncodedPayload := computeMaxEncodedPayload(maxUDPPayload)
+	// KCP segments must fit the smallest response (a requester at the 512-byte
+	// EDNS minimum), so the MTU floors at 512's capacity; larger requesters go
+	// faster because sendLoop packs several segments per response.
+	kcpLimit := maxUDPPayload
+	if kcpLimit > 512 {
+		kcpLimit = 512
+	}
+	maxEncodedPayload := computeMaxEncodedPayload(kcpLimit)
 	// 2 bytes accounts for a packet length prefix.
 	mtu := maxEncodedPayload - 2
+	// mtuCeil is the largest MTU any requester could support (full
+	// maxUDPPayload), used to cap the per-session MTU in acceptSessions.
+	mtuCeil := computeMaxEncodedPayload(maxUDPPayload) - 2
+	scMTUCeil = mtuCeil
 	if mtu < 80 {
 		if mtu < 0 {
 			mtu = 0
@@ -796,6 +1100,7 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 		return fmt.Errorf("maximum UDP payload size of %d leaves only %d bytes for payload", maxUDPPayload, mtu)
 	}
 	log.Printf("effective MTU %d", mtu)
+	scApplyAppLock()
 
 	// Start up the virtual PacketConn for turbotunnel.
 	ttConn := turbotunnel.NewQueuePacketConn(turbotunnel.DummyAddr{}, idleTimeout*2)
@@ -813,14 +1118,18 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 
 	go func() {
 		defer done()
-		err := acceptSessions(ln, privkey, mtu, upstream)
+		err := acceptSessions(ln, privkey, mtu, mtuCeil, upstream)
 		if err != nil {
 			log.Printf("acceptSessions: %v", err)
 		}
 	}()
 
-	ch := make(chan *record, 100)
+	ch := make(chan *record, scRecordQueueCap())
 	defer close(ch)
+	stopReport := make(chan struct{})
+	defer close(stopReport)
+	scDupLoad()
+	go scCPUReport(cap(ch), stopReport)
 
 	// We could run multiple copies of sendLoop; that would allow more time
 	// for each response to collect downstream data before being evicted by
@@ -840,6 +1149,16 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 			log.Printf("recvLoop: %v", err)
 		}
 	}()
+	for _, c := range extraConns {
+		c := c
+		go func() {
+			defer done()
+			err := recvLoop(domain, c, ttConn, ch)
+			if err != nil {
+				log.Printf("recvLoop %v: %v", c.LocalAddr(), err)
+			}
+		}()
+	}
 
 	// Wait for any of acceptSessions, sendLoop, or recvLoop to return. In
 	// normal operation, we don't expect any of these to return.
@@ -850,6 +1169,7 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 
 func main() {
 	var genKey bool
+	var scOnlineSocket string
 	var privkeyFilename string
 	var privkeyString string
 	var pubkeyFilename string
@@ -872,8 +1192,19 @@ Example:
 	flag.StringVar(&privkeyString, "privkey", "", fmt.Sprintf("server private key (%d hex digits)", noise.KeyLen*2))
 	flag.StringVar(&privkeyFilename, "privkey-file", "", "read server private key from file (with -gen-key, write to file)")
 	flag.StringVar(&pubkeyFilename, "pubkey-file", "", "with -gen-key, write server public key to file")
-	flag.StringVar(&udpAddr, "udp", "", "UDP address to listen on (required)")
+	flag.StringVar(&udpAddr, "udp", "", "UDP address(es) to listen on, comma-separated (required)")
+	flag.StringVar(&scOnlineSocket, "sc-online", "", "read SC session monitor Unix socket")
+	scRouteFlags()
+	scHCFlags()
+	scQueueFlags()
 	flag.Parse()
+	if scOnlineSocket != "" {
+		if err := scReadSessionMonitor(scOnlineSocket); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
@@ -932,7 +1263,7 @@ Example:
 			fmt.Fprintf(os.Stderr, "the -udp option is required\n")
 			os.Exit(1)
 		}
-		dnsConn, err := net.ListenPacket("udp", udpAddr)
+		dnsConn, scExtraConns, err := scListenUDP(udpAddr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "opening UDP listener: %v\n", err)
 			os.Exit(1)
@@ -973,7 +1304,15 @@ Example:
 			}
 		}
 
-		err = run(privkey, domain, upstream, dnsConn)
+		if err := scRouteSetup(domain); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		if err := scHCSetup(domain); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		err = run(privkey, domain, upstream, dnsConn, scExtraConns...)
 		if err != nil {
 			log.Fatal(err)
 		}

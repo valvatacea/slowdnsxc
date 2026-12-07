@@ -84,10 +84,15 @@ func NewName(labels [][]byte) (Name, error) {
 			return nil, ErrLabelTooLong
 		}
 	}
-	// Check the total length.
-	builder := newMessageBuilder()
-	builder.WriteName(name)
-	if len(builder.Bytes()) > 255 {
+	// Panjang wire nama = byte root + panjang setiap label dan prefiksnya.
+	length := 1
+	for _, label := range labels {
+		// Batasi akumulator, tetapi seluruh label telah divalidasi di atas.
+		if length <= 255 {
+			length += 1 + len(label)
+		}
+	}
+	if length > 255 {
 		return nil, ErrNameTooLong
 	}
 	return name, nil
