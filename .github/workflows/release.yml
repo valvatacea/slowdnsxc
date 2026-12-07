@@ -118,4 +118,4 @@ jobs:
           gh release create "${CURRENT_TAG}" \
             --title "${CURRENT_TAG}" \
             --notes "$CHANGELOG" \
-            $(find release-assets -type f)"
+            $(find release-assets -type f)
