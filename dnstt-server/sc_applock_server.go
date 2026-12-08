@@ -19,6 +19,7 @@ func scApplyAppLock() {
 		on = true
 	}
 	if !on {
+		log.Printf("app lock off: accepting standard Noise_NK")
 		return
 	}
 	if !noise.AppLockAvailable() {

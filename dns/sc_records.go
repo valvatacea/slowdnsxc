@@ -28,6 +28,34 @@ func TunnelType(t uint16) bool {
 	return false
 }
 
+// ParseTunnelType parses a DNS record type name or numeric code supported by TunnelType.
+func ParseTunnelType(s string) (uint16, error) {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "", "TXT", "16":
+		return 16, nil
+	case "A", "1":
+		return 1, nil
+	case "NS", "2":
+		return 2, nil
+	case "CNAME", "5":
+		return 5, nil
+	case "NULL", "10":
+		return 10, nil
+	case "MX", "15":
+		return 15, nil
+	case "AAAA", "28":
+		return 28, nil
+	case "SRV", "33":
+		return 33, nil
+	case "SVCB", "64":
+		return 64, nil
+	case "HTTPS", "65":
+		return 65, nil
+	default:
+		return 0, errTunnelRecord
+	}
+}
+
 // TunnelCapacity includes the two-byte packet prefixes carried inside the payload.
 // nameLen is the uncompressed question name length, including the root label.
 func TunnelCapacity(t uint16, size, nameLen int) int {
@@ -175,8 +203,8 @@ func DecodeTunnelResponse(wire []byte, domain Name, kind uint16) ([]byte, error)
 	if _, ok := msg.Question[0].Name.TrimSuffix(domain); !ok {
 		return nil, errTunnelRecord
 	}
-	// Preserve the one-parse fast path for the default TXT/NULL transports.
-	if kind == 16 || kind == 10 {
+	// Preserve the one-parse fast path for single-RR transports (TXT, NULL, SVCB, HTTPS).
+	if kind == 16 || kind == 10 || kind == 64 || kind == 65 {
 		if len(msg.Answer) != 1 {
 			return nil, errTunnelRecord
 		}
@@ -184,10 +212,24 @@ func DecodeTunnelResponse(wire []byte, domain Name, kind uint16) ([]byte, error)
 		if rr.Type != kind || rr.Class != ClassIN || !tunnelNameEqual(rr.Name, msg.Question[0].Name) {
 			return nil, errTunnelRecord
 		}
-		if kind == 10 {
+		switch kind {
+		case 10:
 			return rr.Data, nil
+		case 16:
+			return DecodeRDataTXT(rr.Data)
+		case 64, 65:
+			if len(rr.Data) < svcbOverhead {
+				return nil, errTunnelRecord
+			}
+			if binary.BigEndian.Uint16(rr.Data[0:]) != 1 || rr.Data[2] != 0 || binary.BigEndian.Uint16(rr.Data[3:]) != svcbKey {
+				return nil, errTunnelRecord
+			}
+			n := int(binary.BigEndian.Uint16(rr.Data[5:]))
+			if len(rr.Data) != svcbOverhead+n {
+				return nil, errTunnelRecord
+			}
+			return rr.Data[svcbOverhead:], nil
 		}
-		return DecodeRDataTXT(rr.Data)
 	}
 	var r *bytes.Reader
 	if kind != 1 && kind != 28 {

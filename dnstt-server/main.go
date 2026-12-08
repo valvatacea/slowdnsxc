@@ -267,7 +267,7 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
 	sess, err := smux.Server(rw, smuxConfig)
 	if err != nil {
-		return err
+		return fmt.Errorf("smux server: %w", err)
 	}
 	defer sess.Close()
 
@@ -278,7 +278,7 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 				log.Printf("AcceptStream temporary error: %v", err)
 				continue
 			}
-			return err
+			return fmt.Errorf("accept stream: %w", err)
 		}
 		log.Printf("begin stream %08x:%d", conn.GetConv(), stream.ID())
 		go func() {
@@ -403,17 +403,20 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu, mtuCeil int, upstream
 		conn.SetWindowSize(win, win)
 		permtu := mtu
 		edns := 0
+		var kind uint16
 		if cid, ok := conn.RemoteAddr().(turbotunnel.ClientID); ok {
 			edns = clientEdnsSize(cid)
-            clientEdnsMu.Lock()
-            kind := clientKinds[cid]
-            clientEdnsMu.Unlock()
-            if kind != 0 && kind != dns.RRTypeTXT && kind != rrTypeNULL {
-                // Fixed for the lifetime of the ClientID; never shrink a live KCP session.
-                permtu = dns.TunnelCapacity(kind, 512, 255) - 2
-                if kind == 1 { permtu = dns.TunnelCapacity(kind, 1232, 255) - 2 }
-                edns = 0
-            }
+			clientEdnsMu.Lock()
+			kind = clientKinds[cid]
+			clientEdnsMu.Unlock()
+			if kind != 0 && kind != dns.RRTypeTXT && kind != rrTypeNULL {
+				// Fixed for the lifetime of the ClientID; never shrink a live KCP session.
+				permtu = dns.TunnelCapacity(kind, 512, 255) - 2
+				if kind == 1 {
+					permtu = dns.TunnelCapacity(kind, 1232, 255) - 2
+				}
+				edns = 0
+			}
 			// sc-fast11: EDNS di query bisa milik resolver, jadi MTU awal
 			// TXT/NULL tetap kapasitas respons 512 byte. MTU naik setelah
 			// klien terbukti menerima respons lebih besar (sc_size.go).
@@ -425,7 +428,7 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu, mtuCeil int, upstream
 			panic(rc)
 		}
 		scSizeAttach(conn, permtu)
-		log.Printf("session %08x edns %d mtu %d win %d", conn.GetConv(), edns, permtu, win)
+		log.Printf("session %08x edns %d qtype %d mtu %d win %d", conn.GetConv(), edns, kind, permtu, win)
 		go func() {
 			defer func() {
 				log.Printf("end session %08x", conn.GetConv())
