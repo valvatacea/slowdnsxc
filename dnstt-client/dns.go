@@ -59,6 +59,7 @@ var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 type DNSPacketConn struct {
 	clientID turbotunnel.ClientID
 	domain   dns.Name
+	qtype    uint16
 	// Sending on pollChan permits sendLoop to send an empty polling query.
 	// sendLoop also does its own polling according to a time schedule.
 	pollChan chan struct{}
@@ -73,11 +74,21 @@ type DNSPacketConn struct {
 // messages encoded by DNSPacketConn. addr is the address to be passed to
 // transport.WriteTo whenever a message needs to be sent.
 func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name) *DNSPacketConn {
+	return NewDNSPacketConnWithType(transport, addr, domain, dns.RRTypeTXT)
+}
+
+// NewDNSPacketConnWithType creates a new DNSPacketConn using the given DNS
+// record type (supported by dns.TunnelType).
+func NewDNSPacketConnWithType(transport net.PacketConn, addr net.Addr, domain dns.Name, qtype uint16) *DNSPacketConn {
+	if !dns.TunnelType(qtype) {
+		qtype = dns.RRTypeTXT
+	}
 	// Generate a new random ClientID.
 	clientID := turbotunnel.NewClientID()
 	c := &DNSPacketConn{
 		clientID:        clientID,
 		domain:          domain,
+		qtype:           qtype,
 		pollChan:        make(chan struct{}, pollLimit),
 		QueuePacketConn: turbotunnel.NewQueuePacketConn(clientID, 0),
 	}
@@ -94,41 +105,6 @@ func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name) 
 		}
 	}()
 	return c
-}
-
-// dnsResponsePayload extracts the downstream payload of a DNS response, encoded
-// into the RDATA of a TXT RR. It returns nil if the message doesn't pass format
-// checks, or if the name in its Question entry is not a subdomain of domain.
-func dnsResponsePayload(resp *dns.Message, domain dns.Name) []byte {
-	if resp.Flags&0x8000 != 0x8000 {
-		// QR != 1, this is not a response.
-		return nil
-	}
-	if resp.Flags&0x000f != dns.RcodeNoError {
-		return nil
-	}
-
-	if len(resp.Answer) != 1 {
-		return nil
-	}
-	answer := resp.Answer[0]
-
-	_, ok := answer.Name.TrimSuffix(domain)
-	if !ok {
-		// Not the name we are expecting.
-		return nil
-	}
-
-	if answer.Type != dns.RRTypeTXT {
-		// We only support TYPE == TXT.
-		return nil
-	}
-	payload, err := dns.DecodeRDataTXT(answer.Data)
-	if err != nil {
-		return nil
-	}
-
-	return payload
 }
 
 // nextPacket reads the next length-prefixed packet from r. It returns a nil
@@ -190,14 +166,11 @@ func (c *DNSPacketConn) recvLoop(transport net.PacketConn) error {
 			return err
 		}
 
-		// Got a response. Try to parse it as a DNS message.
-		resp, err := dns.MessageFromWireFormat(buf[:n])
+		payload, err := dns.DecodeTunnelResponse(buf[:n], c.domain, c.qtype)
 		if err != nil {
-			log.Printf("MessageFromWireFormat: %v", err)
+			// Ignore non-tunnel, truncated, or error DNS responses.
 			continue
 		}
-
-		payload := dnsResponsePayload(&resp, c.domain)
 
 		// Pull out the packets contained in the payload.
 		r := bytes.NewReader(payload)
@@ -317,7 +290,7 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 		Question: []dns.Question{
 			{
 				Name:  name,
-				Type:  dns.RRTypeTXT,
+				Type:  c.qtype,
 				Class: dns.ClassIN,
 			},
 		},

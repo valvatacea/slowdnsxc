@@ -26,5 +26,10 @@ func TestSCSVCBAnswerLayout(t *testing.T) {
 		if err != nil || len(wire) > 1232 {
 			t.Fatalf("type %d full response %d bytes, %v", kind, len(wire), err)
 		}
+		domain, _ := ParseName("t.example.com")
+		decoded, err := DecodeTunnelResponse(wire, domain, kind)
+		if err != nil || len(decoded) != TunnelCapacity(kind, 1232, 255) {
+			t.Fatalf("type %d decode %d bytes, %v", kind, len(decoded), err)
+		}
 	}
 }

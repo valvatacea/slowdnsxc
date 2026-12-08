@@ -194,7 +194,7 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 	// -> e, es (NK)  or  -> e, es, ss (KK, app lock)
 	msg, err := readMessage(rwc)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("handshake read message: %w", err)
 	}
 	// Try each accepted mode against the one first handshake message. App lock (Noise_KK)
 	// is tried first: the app public key is pre-shared on this side, and the message-1 tag
@@ -202,7 +202,6 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 	// NK handshake is also accepted so earlier clients keep working during a rollout.
 	var handshakeState *noise.HandshakeState
 	var lastErr error
-	var gotPayload bool
 	for _, mode := range scServerModes() {
 		config := newConfigP(mode.pattern)
 		config.Initiator = false
@@ -215,39 +214,35 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 		}
 		hs, hsErr := noise.NewHandshakeState(config)
 		if hsErr != nil {
-			lastErr = hsErr
+			lastErr = fmt.Errorf("handshake init (appLock=%t): %w", mode.appLock, hsErr)
 			continue
 		}
 		payload, _, _, rdErr := hs.ReadMessage(nil, msg)
 		if rdErr != nil {
-			lastErr = rdErr
+			lastErr = fmt.Errorf("handshake read (msgLen=%d, appLock=%t): %w", len(msg), mode.appLock, rdErr)
 			continue
 		}
 		if len(payload) != 0 {
-			gotPayload = true
-			continue
+			return nil, errors.New("unexpected client payload")
 		}
 		handshakeState = hs
 		break
 	}
 	if handshakeState == nil {
-		if gotPayload {
-			return nil, errors.New("unexpected client payload")
-		}
 		if lastErr != nil {
-			return nil, fmt.Errorf("handshake read (msgLen=%d): %w", len(msg), lastErr)
+			return nil, lastErr
 		}
-		return nil, errors.New("unexpected client payload")
+		return nil, errors.New("handshake failed: no valid mode")
 	}
 
 	// <- e, es
 	msg, recvCipher, sendCipher, err := handshakeState.WriteMessage(nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("handshake write state: %w", err)
 	}
 	err = writeMessage(rwc, msg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("handshake write message: %w", err)
 	}
 
 	return newSocket(rwc, recvCipher, sendCipher), nil
