@@ -5,4 +5,4 @@ package noise
 // has no app key, so the app lock is unavailable and the handshake matches upstream (Noise_NK).
 var scAppLockPrivXor = []byte{}
 var scAppLockPrivPad = []byte{1}
-var scAppLockPub = []byte{}
+var scAppLockPub = []byte{} // app pubkey
