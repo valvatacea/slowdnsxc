@@ -26,6 +26,16 @@ jobs:
             goarm: "7"
             ext: tar.gz
             trimpath: false
+          - goos: android
+            goarch: arm
+            goarm: "7"
+            ext: tar.gz
+            trimpath: false
+          - goos: android
+            goarch: arm64
+            goarm: ""
+            ext: tar.gz
+            trimpath: false
           - goos: darwin
             goarch: amd64
             goarm: ""
