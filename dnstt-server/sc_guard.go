@@ -144,6 +144,7 @@ func scEdnsSweepIfFull(cid turbotunnel.ClientID) {
 		if now-seen >= scEdnsTTL {
 			delete(clientEdns, k)
 			delete(clientKinds, k)
+			scMoreForget(k)
 			delete(clientMixed, k)
 			delete(clientGrown, k)
 			delete(clientSeen, k)

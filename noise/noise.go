@@ -194,14 +194,13 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 	// -> e, es (NK)  or  -> e, es, ss (KK, app lock)
 	msg, err := readMessage(rwc)
 	if err != nil {
-		return nil, fmt.Errorf("handshake read message: %w", err)
+		return nil, err
 	}
 	// Try each accepted mode against the one first handshake message. App lock (Noise_KK)
 	// is tried first: the app public key is pre-shared on this side, and the message-1 tag
 	// verifies only when the client holds the app private key. Unless strict, the anonymous
 	// NK handshake is also accepted so earlier clients keep working during a rollout.
 	var handshakeState *noise.HandshakeState
-	var lastErr error
 	for _, mode := range scServerModes() {
 		config := newConfigP(mode.pattern)
 		config.Initiator = false
@@ -214,35 +213,27 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 		}
 		hs, hsErr := noise.NewHandshakeState(config)
 		if hsErr != nil {
-			lastErr = fmt.Errorf("handshake init (appLock=%t): %w", mode.appLock, hsErr)
 			continue
 		}
 		payload, _, _, rdErr := hs.ReadMessage(nil, msg)
-		if rdErr != nil {
-			lastErr = fmt.Errorf("handshake read (msgLen=%d, appLock=%t): %w", len(msg), mode.appLock, rdErr)
+		if rdErr != nil || len(payload) != 0 {
 			continue
-		}
-		if len(payload) != 0 {
-			return nil, errors.New("unexpected client payload")
 		}
 		handshakeState = hs
 		break
 	}
 	if handshakeState == nil {
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, errors.New("handshake failed: no valid mode")
+		return nil, errors.New("unexpected client payload")
 	}
 
 	// <- e, es
 	msg, recvCipher, sendCipher, err := handshakeState.WriteMessage(nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("handshake write state: %w", err)
+		return nil, err
 	}
 	err = writeMessage(rwc, msg)
 	if err != nil {
-		return nil, fmt.Errorf("handshake write message: %w", err)
+		return nil, err
 	}
 
 	return newSocket(rwc, recvCipher, sendCipher), nil

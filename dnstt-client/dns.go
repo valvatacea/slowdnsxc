@@ -73,13 +73,7 @@ type DNSPacketConn struct {
 // and ReadFrom methods, handles the actual sending and receiving the DNS
 // messages encoded by DNSPacketConn. addr is the address to be passed to
 // transport.WriteTo whenever a message needs to be sent.
-func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name) *DNSPacketConn {
-	return NewDNSPacketConnWithType(transport, addr, domain, dns.RRTypeTXT)
-}
-
-// NewDNSPacketConnWithType creates a new DNSPacketConn using the given DNS
-// record type (supported by dns.TunnelType).
-func NewDNSPacketConnWithType(transport net.PacketConn, addr net.Addr, domain dns.Name, qtype uint16) *DNSPacketConn {
+func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name, qtype uint16) *DNSPacketConn {
 	if !dns.TunnelType(qtype) {
 		qtype = dns.RRTypeTXT
 	}
@@ -95,16 +89,51 @@ func NewDNSPacketConnWithType(transport net.PacketConn, addr net.Addr, domain dn
 	go func() {
 		err := c.recvLoop(transport)
 		if err != nil {
-			log.Printf("recvLoop: %v", err)
+			log.Printf("recvLoop (domain=%s qtype=%d): %v", c.domain, c.qtype, err)
 		}
 	}()
 	go func() {
 		err := c.sendLoop(transport, addr)
 		if err != nil {
-			log.Printf("sendLoop: %v", err)
+			log.Printf("sendLoop (domain=%s qtype=%d): %v", c.domain, c.qtype, err)
 		}
 	}()
 	return c
+}
+
+// dnsResponsePayload extracts the downstream payload of a DNS response, encoded
+// into the RDATA of a TXT RR. It returns nil if the message doesn't pass format
+// checks, or if the name in its Question entry is not a subdomain of domain.
+func dnsResponsePayload(resp *dns.Message, domain dns.Name) []byte {
+	if resp.Flags&0x8000 != 0x8000 {
+		// QR != 1, this is not a response.
+		return nil
+	}
+	if resp.Flags&0x000f != dns.RcodeNoError {
+		return nil
+	}
+
+	if len(resp.Answer) != 1 {
+		return nil
+	}
+	answer := resp.Answer[0]
+
+	_, ok := answer.Name.TrimSuffix(domain)
+	if !ok {
+		// Not the name we are expecting.
+		return nil
+	}
+
+	if answer.Type != dns.RRTypeTXT {
+		// We only support TYPE == TXT.
+		return nil
+	}
+	payload, err := dns.DecodeRDataTXT(answer.Data)
+	if err != nil {
+		return nil
+	}
+
+	return payload
 }
 
 // nextPacket reads the next length-prefixed packet from r. It returns a nil
@@ -168,7 +197,7 @@ func (c *DNSPacketConn) recvLoop(transport net.PacketConn) error {
 
 		payload, err := dns.DecodeTunnelResponse(buf[:n], c.domain, c.qtype)
 		if err != nil {
-			// Ignore non-tunnel, truncated, or error DNS responses.
+			log.Printf("recvLoop decode response (qtype=%d domain=%s bytes=%d): %v", c.qtype, c.domain, n, err)
 			continue
 		}
 
@@ -279,7 +308,7 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 	labels = append(labels, c.domain...)
 	name, err := dns.NewName(labels)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode DNS query name (domain=%s payload=%d): %w", c.domain, len(p), err)
 	}
 
 	var id uint16
@@ -307,11 +336,14 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 	}
 	buf, err := query.WireFormat()
 	if err != nil {
-		return err
+		return fmt.Errorf("serialize DNS query (qtype=%d domain=%s): %w", c.qtype, c.domain, err)
 	}
 
 	_, err = transport.WriteTo(buf, addr)
-	return err
+	if err != nil {
+		return fmt.Errorf("send DNS query to %v (qtype=%d size=%d): %w", addr, c.qtype, len(buf), err)
+	}
+	return nil
 }
 
 // sendLoop takes packets that have been written using c.WriteTo, and sends them

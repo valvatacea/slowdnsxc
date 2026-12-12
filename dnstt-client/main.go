@@ -65,57 +65,6 @@ import (
 // smux streams will be closed after this much time without receiving data.
 const idleTimeout = 2 * time.Minute
 
-const (
-	scKCPIntervalDefault = 10
-	scKCPIntervalMin     = 10
-	scKCPIntervalMax     = 50
-)
-
-type scKCPTuning struct {
-	interval   int
-	ackNoDelay bool
-}
-
-func scParseEnvBool(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
-func scLoadKCPTuning() scKCPTuning {
-	t := scKCPTuning{interval: scKCPIntervalDefault}
-	if raw := strings.TrimSpace(os.Getenv("SLOWDNS_KCP_INTERVAL")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= scKCPIntervalMin && n <= scKCPIntervalMax {
-			t.interval = n
-		} else {
-			log.Printf("invalid SLOWDNS_KCP_INTERVAL=%q (%d..%d); using %d ms",
-				raw, scKCPIntervalMin, scKCPIntervalMax, scKCPIntervalDefault)
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("SLOWDNS_KCP_ACK_NODELAY")); raw != "" {
-		switch strings.ToLower(raw) {
-		case "1", "true", "yes", "on":
-			t.ackNoDelay = true
-		case "0", "false", "no", "off":
-			t.ackNoDelay = false
-		default:
-			log.Printf("invalid SLOWDNS_KCP_ACK_NODELAY=%q (0/1); ack-nodelay off", raw)
-		}
-	}
-	return t
-}
-
-func kcpWindow() int {
-	if s := strings.TrimSpace(os.Getenv("SLOWDNS_KCP_WINDOW")); s != "" {
-		if n, err := strconv.Atoi(s); err == nil && n >= 128 && n <= 16384 {
-			return n
-		}
-	}
-	return turbotunnel.QueueSize / 2
-}
-
 // dnsNameCapacity returns the number of bytes remaining for encoded data after
 // including domain in a DNS name.
 func dnsNameCapacity(domain dns.Name) int {
@@ -241,19 +190,21 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 	log.Printf("begin session %08x", conn.GetConv())
 	// Permit coalescing the payloads of consecutive sends.
 	conn.SetStreamMode(true)
-	// Align KCP parameters with dnstt-server: fast flush, 10 ms default interval,
-	// fast resend after 2 dup-acks, and congestion window off.
-	kcpTuning := scLoadKCPTuning()
+	// Disable the dynamic congestion window (limit only by the maximum of
+	// local and remote static windows).
 	conn.SetNoDelay(
-		1,                  // nodelay on (fast flush)
-		kcpTuning.interval, // SLOWDNS_KCP_INTERVAL, default 10 ms
-		2,                  // fast resend after 2 dup-acks
-		1,                  // nc=1 => congestion window off
+		1,  // nodelay on (fast flush, aligned with dnstt-server)
+		10, // 10ms flush interval
+		2,  // fast resend after 2 dup-acks
+		1,  // nc=1 => congestion window off
 	)
-	conn.SetACKNoDelay(kcpTuning.ackNoDelay)
-	win := kcpWindow()
+	win := turbotunnel.QueueSize / 2
+	if s := os.Getenv("SLOWDNS_KCP_WINDOW"); s != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 128 && n <= 16384 {
+			win = n
+		}
+	}
 	conn.SetWindowSize(win, win)
-	log.Printf("KCP interval %d ms ack-nodelay %t window %d", kcpTuning.interval, kcpTuning.ackNoDelay, win)
 	if rc := conn.SetMtu(mtu); !rc {
 		panic(rc)
 	}
@@ -261,7 +212,7 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 	// Put a Noise channel on top of the KCP conn.
 	rw, err := noise.NewClient(conn, pubkey)
 	if err != nil {
-		return err
+		return fmt.Errorf("session %08x noise handshake: %w", conn.GetConv(), err)
 	}
 
 	// Start a smux session on the Noise channel.
@@ -271,7 +222,7 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
 	sess, err := smux.Client(rw, smuxConfig)
 	if err != nil {
-		return fmt.Errorf("opening smux session: %v", err)
+		return fmt.Errorf("session %08x opening smux client: %w", conn.GetConv(), err)
 	}
 	defer sess.Close()
 
@@ -281,13 +232,13 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 			if err, ok := err.(net.Error); ok && err.Temporary() {
 				continue
 			}
-			return err
+			return fmt.Errorf("accepting local TCP on %s: %w", localAddr, err)
 		}
 		go func() {
 			defer local.Close()
 			err := handle(local.(*net.TCPConn), sess, conn.GetConv())
 			if err != nil {
-				log.Printf("handle: %v", err)
+				log.Printf("session %08x handle %s->%s: %v", conn.GetConv(), local.RemoteAddr(), local.LocalAddr(), err)
 			}
 		}()
 	}
@@ -340,11 +291,11 @@ Known TLS fingerprints for -utls are:
 	flag.StringVar(&pubkeyString, "pubkey", "", fmt.Sprintf("server public key (%d hex digits)", noise.KeyLen*2))
 	flag.StringVar(&pubkeyFilename, "pubkey-file", "", "read server public key from file")
 	flag.StringVar(&udpAddr, "udp", "", "address of UDP DNS resolver")
+	flag.StringVar(&qtypeStr, "qtype", "TXT", "DNS query type (TXT, NULL, A, AAAA, NS, CNAME, MX, SRV)")
+	flag.BoolVar(&appLock, "applock", false, "enable 1FTunnel Noise_KK app lock if key is baked")
 	flag.StringVar(&utlsDistribution, "utls",
 		"4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13",
 		"choose TLS fingerprint from weighted distribution")
-	flag.StringVar(&qtypeStr, "qtype", "TXT", "DNS query record type (TXT, NULL, A, AAAA, CNAME, NS, MX, SRV, SVCB, HTTPS)")
-	flag.BoolVar(&appLock, "app-lock", false, "authenticate with 1FTunnel Noise_KK app lock (also via SLOWDNS_APP_LOCK=on)")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.LUTC)
@@ -458,7 +409,7 @@ Known TLS fingerprints for -utls are:
 		var err error
 		remoteAddr, pconn, err = opt.f(opt.s)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintf(os.Stderr, "transport init failed (%s): %v\n", opt.s, err)
 			os.Exit(1)
 		}
 	}
@@ -467,22 +418,44 @@ Known TLS fingerprints for -utls are:
 		os.Exit(1)
 	}
 
-	qtype, err := dns.ParseTunnelType(qtypeStr)
+	qtype, err := parseTunnelType(qtypeStr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "unsupported -qtype %q (supported: TXT, NULL, A, AAAA, CNAME, NS, MX, SRV, SVCB, HTTPS)\n", qtypeStr)
+		fmt.Fprintf(os.Stderr, "invalid -qtype %+q: %v\n", qtypeStr, err)
 		os.Exit(1)
 	}
-	if appLock || scParseEnvBool(os.Getenv("SLOWDNS_APP_LOCK")) {
+	if appLock {
 		noise.SetClientAppLock(true)
-		if !noise.AppLockAvailable() {
-			log.Printf("app lock requested, but this binary has no baked app key; using Noise_NK")
-		}
 	}
-
-	log.Printf("DNS qtype %d (%s)", qtype, strings.ToUpper(strings.TrimSpace(qtypeStr)))
-	pconn = NewDNSPacketConnWithType(pconn, remoteAddr, domain, qtype)
+	pconn = NewDNSPacketConn(pconn, remoteAddr, domain, qtype)
 	err = run(pubkey, domain, localAddr, remoteAddr, pconn)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("dnstt-client exited (domain=%s qtype=%s local=%s): %v", domain, qtypeStr, localAddr, err)
+	}
+}
+
+func parseTunnelType(raw string) (uint16, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "TXT":
+		return dns.RRTypeTXT, nil
+	case "NULL":
+		return 10, nil
+	case "A":
+		return 1, nil
+	case "NS":
+		return 2, nil
+	case "CNAME":
+		return 5, nil
+	case "MX":
+		return 15, nil
+	case "AAAA":
+		return 28, nil
+	case "SRV":
+		return 33, nil
+	default:
+		n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
+		if err == nil && dns.TunnelType(uint16(n)) {
+			return uint16(n), nil
+		}
+		return 0, fmt.Errorf("unsupported tunnel record type %q", raw)
 	}
 }
