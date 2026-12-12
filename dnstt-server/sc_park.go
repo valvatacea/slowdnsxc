@@ -56,6 +56,7 @@ type scParkClient struct {
 
 type scParker struct {
 	dur      int64
+	moreDur  int64 // sc-fast26: parkir khusus klien penanda (dur 0)
 	tt       *turbotunnel.QueuePacketConn
 	clients  map[turbotunnel.ClientID]*scParkClient
 	order    []*scParkEntry
@@ -84,7 +85,10 @@ func scParkDurationFromEnv() time.Duration {
 
 func scNewParker(tt *turbotunnel.QueuePacketConn, dur time.Duration) *scParker {
 	p := &scParker{dur: int64(dur), tt: tt, clients: make(map[turbotunnel.ClientID]*scParkClient)}
-	if dur > 0 {
+	if dur <= 0 {
+		p.moreDur = int64(scMoreParkFromEnv())
+	}
+	if dur > 0 || p.moreDur > 0 {
 		turbotunnel.EnableDataWake()
 		p.timer = time.NewTimer(time.Hour)
 		p.stopTimer()
@@ -123,7 +127,12 @@ func (p *scParker) hasData(cid turbotunnel.ClientID, c *scParkClient) bool {
 // rec yang tidak diparkir karena batas penuh tetap ditandai Parked supaya
 // sendLoop tidak menunggu untuknya (menunggu memblok semua klien).
 func (p *scParker) take(rec *record) bool {
-	if p.dur <= 0 || rec.Parked || rec.Resp.Rcode() != dns.RcodeNoError || len(rec.Resp.Question) != 1 {
+	// Satu durasi berlaku dalam satu waktu (urutan kedaluwarsa tetap FIFO).
+	dur := p.dur
+	if dur <= 0 && p.moreDur > 0 && scMoreCapable(rec.ClientID) {
+		dur = p.moreDur
+	}
+	if dur <= 0 || rec.Parked || rec.Resp.Rcode() != dns.RcodeNoError || len(rec.Resp.Question) != 1 {
 		return false
 	}
 	rec.Parked = true
@@ -138,7 +147,7 @@ func (p *scParker) take(rec *record) bool {
 	} else if len(c.entries) >= scParkMaxPerClient || p.count >= scParkMaxTotal {
 		return false
 	}
-	e := &scParkEntry{rec: rec, deadline: time.Now().UnixNano() + p.dur}
+	e := &scParkEntry{rec: rec, deadline: time.Now().UnixNano() + dur}
 	c.entries = append(c.entries, e)
 	p.order = append(p.order, e)
 	p.count++

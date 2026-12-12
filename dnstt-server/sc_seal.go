@@ -82,7 +82,12 @@ func scHandleSSHStream(stream *smux.Stream, upstream string, conv uint32, client
 }
 
 // scPipeSeal meneruskan satu permintaan seal ke API lalu jawabannya kembali.
-func scPipeSeal(stream *smux.Stream, seal string, conv uint32, head []byte) error {
+func scPipeSeal(stream *smux.Stream, seal string, conv uint32, head []byte, src ...io.Reader) error {
+	// sc-fast27: jalur Xray membaca stream lewat bufio; sisa buffernya ikut.
+	var in io.Reader = stream
+	if len(src) > 0 && src[0] != nil {
+		in = src[0]
+	}
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	up, err := dialer.Dial("tcp", seal)
 	if err != nil {
@@ -96,7 +101,7 @@ func scPipeSeal(stream *smux.Stream, seal string, conv uint32, head []byte) erro
 	_ = up.SetDeadline(time.Now().Add(60 * time.Second))
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(up, io.LimitReader(stream, 1<<20))
+		_, _ = io.Copy(up, io.LimitReader(in, 1<<20))
 		if tcp, ok := up.(*net.TCPConn); ok {
 			tcp.CloseWrite()
 		}

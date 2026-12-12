@@ -79,7 +79,7 @@ func scRouteFlags() {
 	flag.StringVar(&scXrayDomainFlag, "xray-domain", "", "second tunnel domain whose sessions are forwarded to Xray")
 	flag.StringVar(&scXrayRouteFlag, "xray-route", "", "Xray WebSocket routes PATH=HOST:PORT[,PATH=HOST:PORT...] (loopback only)")
 	flag.StringVar(&scRoutesFileFlag, "routes-file", "", "file with ROUTE_SSH/ROUTE_XRAY/ROUTE_HC switches (0/1), re-read when it changes")
-	flag.StringVar(&scSealUpstreamFlag, "seal-upstream", "", "AutoSC API HOST:PORT (loopback) for 1FTunnel config seal requests on the SSH domain")
+	flag.StringVar(&scSealUpstreamFlag, "seal-upstream", "", "AutoSC API HOST:PORT (loopback) for 1FTunnel config seal requests (SSH and Xray domains)")
 }
 
 // scParseXrayRoutes: "/vmess=127.0.0.1:10001,/vless=127.0.0.1:10002".
@@ -371,6 +371,12 @@ func scHandleXrayStream(stream *smux.Stream, conv uint32, clientID string) error
 	if err != nil {
 		return fmt.Errorf("stream %08x:%d xray request: %v", conv, stream.ID(), err)
 	}
+	// sc-fast27: permintaan kunci config 1FTunnel Xray yang diamankan server.
+	if seal := scSealAddr(); seal != "" && bytes.HasPrefix(line, []byte(scSealPrefix)) {
+		head := append([]byte(nil), line...)
+		stream.SetReadDeadline(time.Time{})
+		return scPipeSeal(stream, seal, conv, head, br)
+	}
 	target, ok := scXrayTarget(line)
 	if !ok {
 		return fmt.Errorf("stream %08x:%d xray path tidak dikenal", conv, stream.ID())
@@ -396,7 +402,7 @@ func scHandleXrayStream(stream *smux.Stream, conv uint32, clientID string) error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(scStreamWriter(stream, tracked), upstreamTCPConn)
+		_, err := scCopyDown(scStreamWriter(stream, tracked), upstreamTCPConn)
 		if err != nil && err != io.EOF && !errors.Is(err, io.ErrClosedPipe) {
 			log.Printf("stream %08x:%d copy stream←xray: %v", conv, stream.ID(), err)
 		}

@@ -199,7 +199,7 @@ func handleStream(stream *smux.Stream, upstream string, conv uint32, clientID st
 	}
 	upstreamConn, err := dialer.Dial("tcp", upstream)
 	if err != nil {
-		return fmt.Errorf("stream %08x:%d connect upstream: %v", conv, stream.ID(), err)
+		return fmt.Errorf("stream %08x:%d connect upstream %s: %w", conv, stream.ID(), upstream, err)
 	}
 	defer upstreamConn.Close()
 	upstreamTCPConn := upstreamConn.(*net.TCPConn)
@@ -219,7 +219,7 @@ func handleStream(stream *smux.Stream, upstream string, conv uint32, clientID st
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(scStreamWriter(stream, tracked), upstreamTCPConn)
+		_, err := scCopyDown(scStreamWriter(stream, tracked), upstreamTCPConn)
 		if err == io.EOF {
 			// smux Stream.Write may return io.EOF.
 			err = nil
@@ -267,7 +267,7 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024 // default is 65536
 	sess, err := smux.Server(rw, smuxConfig)
 	if err != nil {
-		return fmt.Errorf("smux server: %w", err)
+		return fmt.Errorf("session %08x opening smux server: %w", conn.GetConv(), err)
 	}
 	defer sess.Close()
 
@@ -278,7 +278,7 @@ func acceptStreams(conn *kcp.UDPSession, privkey []byte, upstream string) error 
 				log.Printf("AcceptStream temporary error: %v", err)
 				continue
 			}
-			return fmt.Errorf("accept stream: %w", err)
+			return err
 		}
 		log.Printf("begin stream %08x:%d", conn.GetConv(), stream.ID())
 		go func() {
@@ -352,6 +352,7 @@ func clientEdnsForget(cid turbotunnel.ClientID) {
 	delete(clientSize, cid)
 	delete(clientRoute, cid)
 	clientEdnsMu.Unlock()
+	scMoreForget(cid)
 }
 
 // kcpWindow is the KCP window (in packets) per session. It defaults to the
@@ -403,20 +404,17 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu, mtuCeil int, upstream
 		conn.SetWindowSize(win, win)
 		permtu := mtu
 		edns := 0
-		var kind uint16
 		if cid, ok := conn.RemoteAddr().(turbotunnel.ClientID); ok {
 			edns = clientEdnsSize(cid)
-			clientEdnsMu.Lock()
-			kind = clientKinds[cid]
-			clientEdnsMu.Unlock()
-			if kind != 0 && kind != dns.RRTypeTXT && kind != rrTypeNULL {
-				// Fixed for the lifetime of the ClientID; never shrink a live KCP session.
-				permtu = dns.TunnelCapacity(kind, 512, 255) - 2
-				if kind == 1 {
-					permtu = dns.TunnelCapacity(kind, 1232, 255) - 2
-				}
-				edns = 0
-			}
+            clientEdnsMu.Lock()
+            kind := clientKinds[cid]
+            clientEdnsMu.Unlock()
+            if kind != 0 && kind != dns.RRTypeTXT && kind != rrTypeNULL {
+                // Fixed for the lifetime of the ClientID; never shrink a live KCP session.
+                permtu = dns.TunnelCapacity(kind, 512, 255) - 2
+                if kind == 1 { permtu = dns.TunnelCapacity(kind, 1232, 255) - 2 }
+                edns = 0
+            }
 			// sc-fast11: EDNS di query bisa milik resolver, jadi MTU awal
 			// TXT/NULL tetap kapasitas respons 512 byte. MTU naik setelah
 			// klien terbukti menerima respons lebih besar (sc_size.go).
@@ -428,7 +426,7 @@ func acceptSessions(ln *kcp.Listener, privkey []byte, mtu, mtuCeil int, upstream
 			panic(rc)
 		}
 		scSizeAttach(conn, permtu)
-		log.Printf("session %08x edns %d qtype %d mtu %d win %d", conn.GetConv(), edns, kind, permtu, win)
+		log.Printf("session %08x edns %d mtu %d win %d", conn.GetConv(), edns, permtu, win)
 		go func() {
 			defer func() {
 				log.Printf("end session %08x", conn.GetConv())
@@ -670,6 +668,7 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 			}
 		}
 		if n == len(clientID) {
+			scMoreNote(clientID, payload)
 			watch := clientEdnsRecord(clientID, size, query.Question[0].Type, uint16(route))
 			// Discard padding and pull out the packets contained in
 			// the payload.
@@ -780,7 +779,8 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 	timer.Stop()
 	w := scNewPacketWriter()
 	park := scNewParker(ttConn, scParkDurationFromEnv())
-	log.Printf("query parking %v", time.Duration(park.dur))
+	scAge := scNewMoreAge()
+	log.Printf("query parking %v, klien penanda %v (umur antrean %v)", time.Duration(park.dur), time.Duration(park.moreDur), time.Duration(scAge.age))
 	for {
 		rec := nextRec
 		nextRec = nil
@@ -837,12 +837,15 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 				probeLimit = maxPayloadForResponse(rec.Resp, plan.probe)
 				probeExtra = probeLimit - limit
 			}
+			// sc-fast26: klien penanda (penanda hanya kalau masih ada tempat).
+			scMore := scMoreCapable(rec.ClientID)
 			// We loop and bundle as many packets from OutgoingQueue
 			// into the response as will fit. Any packet that would
 			// overflow the capacity of the DNS response, we stash
 			// to be bundled into a future response.
 			// waiting = timer sedang jalan untuk query ini.
 			waiting, first := false, true
+			scWoke := false
 			for {
 				var p []byte
 				unstash, outgoing, wake := ttConn.PeekQueues(rec.ClientID)
@@ -858,7 +861,7 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 					case p = <-unstash:
 					case p = <-outgoing:
 					default:
-						if !first || rec.Parked {
+						if !first || rec.Parked || scWoke {
 							// Query parkir (sc-fast24) tidak menunggu.
 							// Paket kedua dst. harus sudah tersedia
 							// (p kosong = respons ini selesai).
@@ -880,6 +883,13 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 						case nextRec = <-ch:
 						case <-wake:
 							// Antrean kirim baru dibuat: ambil ulang, timer tetap jalan.
+							continue
+						case <-park.wakeChan():
+							// sc-fast26: ada data untuk klien yang parkir. Akhiri tunggu
+							// seperti saat query lain masuk (upstream); data klien ini
+							// sendiri tetap diambil lewat putaran berikut.
+							park.rescan = true
+							scWoke = true
 							continue
 						}
 					}
@@ -909,6 +919,7 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 					// Stash this packet to send in the next
 					// response.
 					ttConn.Stash(p, rec.ClientID)
+					limit += 2 + len(p) // paket tidak ikut respons ini
 					break
 				}
 				if int(uint16(len(p))) != len(p) {
@@ -927,6 +938,9 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
 				}
 			}
 
+            if scMore && payload.Len() > 0 && limit >= scMoreReserve {
+                scMoreAppend(&payload, scAge.more(rec.ClientID, park.parkedFor(rec.ClientID) == 0 && scMoreBacklog(ttConn, rec.ClientID)))
+            }
             if !probing && probeLimit > 0 && scPayloadHasFreshPush(payload.Bytes(), plan.fresh) {
                 probing = true
             }
@@ -938,7 +952,7 @@ func sendLoop(dnsConn net.PacketConn, ttConn *turbotunnel.QueuePacketConn, ch <-
                 scPayload = payload.Bytes()
             }
             answers, encodeErr := dns.TunnelAnswers(rec.Resp.Question[0], responseTTL, payload.Bytes())
-            if encodeErr != nil { continue }
+            if encodeErr != nil { log.Printf("sendLoop encode answer (qtype=%d name=%s payload=%d): %v", rec.Resp.Question[0].Type, rec.Resp.Question[0].Name, payload.Len(), encodeErr); continue }
             rec.Resp.Answer = answers
             park.touch(rec.ClientID)
 		}
