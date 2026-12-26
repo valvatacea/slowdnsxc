@@ -1,12 +1,29 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"log"
 	"os"
 	"strings"
 
 	"www.bamsoftware.com/git/dnstt.git/noise"
 )
+
+var scAppLockCheckFlag bool
+
+func scAppLockFlags() {
+	flag.BoolVar(&scAppLockCheckFlag, "check-app-lock", false, "print SHA-256 hex ID of the baked app public key and exit")
+}
+
+func scCheckAppLock() {
+	id, ok := noise.AppLockID()
+	if !ok {
+		fmt.Fprintln(os.Stderr, "no app lock key baked")
+		os.Exit(1)
+	}
+	fmt.Println(id)
+}
 
 // SLOWDNS_APP_LOCK=on makes the server accept only the 1FTunnel client (verified by the app static
 // key via Noise_KK) and reject the anonymous handshake used by stock dnstt and earlier apps. It

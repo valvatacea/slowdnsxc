@@ -1224,7 +1224,12 @@ Example:
 	scHCFlags()
 	scQueueFlags()
 	scAliasFlags()
+	scAppLockFlags()
 	flag.Parse()
+	if scAppLockCheckFlag {
+		scCheckAppLock()
+		return
+	}
 	if scOnlineSocket != "" {
 		if err := scReadSessionMonitor(scOnlineSocket); err != nil {
 			fmt.Fprintln(os.Stderr, err)

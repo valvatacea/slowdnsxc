@@ -200,16 +200,17 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 	// is tried first: the app public key is pre-shared on this side, and the message-1 tag
 	// verifies only when the client holds the app private key. Unless strict, the anonymous
 	// NK handshake is also accepted so earlier clients keep working during a rollout.
+	serverPubkey := PubkeyFromPrivkey(serverPrivkey)
 	var handshakeState *noise.HandshakeState
 	for _, mode := range scServerModes() {
 		config := newConfigP(mode.pattern)
 		config.Initiator = false
 		config.StaticKeypair = noise.DHKey{
 			Private: serverPrivkey,
-			Public:  PubkeyFromPrivkey(serverPrivkey),
+			Public:  serverPubkey,
 		}
 		if mode.appLock {
-			config.PeerStatic = scAppPubkey()
+			config.PeerStatic = mode.peerStatic
 		}
 		hs, hsErr := noise.NewHandshakeState(config)
 		if hsErr != nil {
