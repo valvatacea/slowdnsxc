@@ -293,6 +293,7 @@ Known TLS fingerprints for -utls are:
 	flag.StringVar(&udpAddr, "udp", "", "address of UDP DNS resolver")
 	flag.StringVar(&qtypeStr, "qtype", "TXT", "DNS query type (TXT, NULL, A, AAAA, NS, CNAME, MX, SRV)")
 	flag.BoolVar(&appLock, "applock", false, "enable 1FTunnel Noise_KK app lock if key is baked")
+	scXqClientFlags() // sc-fast31
 	flag.StringVar(&utlsDistribution, "utls",
 		"4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13",
 		"choose TLS fingerprint from weighted distribution")

@@ -57,6 +57,7 @@ import (
 	"www.bamsoftware.com/git/dnstt.git/dns"
 	"www.bamsoftware.com/git/dnstt.git/noise"
 	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
+	"www.bamsoftware.com/git/dnstt.git/xq"
 )
 
 const (
@@ -586,6 +587,11 @@ func responseFor(query *dns.Message, domain dns.Name) (*dns.Message, []byte) {
 		return resp, nil
 	}
 
+	if scXqCfg.enabled { // sc-fast31: buang label penanda "0" sebelum decode base32
+		if stripped, isXq := xq.StripLabel(prefix); isXq {
+			prefix = stripped
+		}
+	}
 	encoded, payload := scJoinUpperDecodeBuf(prefix)
 	n, err := base32Encoding.Decode(payload, encoded)
 	if err != nil {
@@ -653,6 +659,8 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 				resp.Flags |= dns.RcodeNameError
 			}
 			payload = nil
+		} else if scXqObserveQuery(&query, domain, payload) { // sc-fast31
+			continue
 		}
 		size := requesterPayloadSize(&query)
 		// Extract the ClientID from the payload.
@@ -1146,6 +1154,7 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 	stopReport := make(chan struct{})
 	defer close(stopReport)
 	scDupLoad()
+	scXqStart()
 	go scCPUReport(cap(ch), stopReport)
 
 	// We could run multiple copies of sendLoop; that would allow more time
@@ -1214,6 +1223,7 @@ Example:
 	scRouteFlags()
 	scHCFlags()
 	scQueueFlags()
+	scAliasFlags()
 	flag.Parse()
 	if scOnlineSocket != "" {
 		if err := scReadSessionMonitor(scOnlineSocket); err != nil {
@@ -1326,6 +1336,10 @@ Example:
 			os.Exit(1)
 		}
 		if err := scHCSetup(domain); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := scAliasSetup(domain); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

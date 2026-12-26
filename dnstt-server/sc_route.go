@@ -191,19 +191,19 @@ func scNameHasSuffix(name, suffix dns.Name) bool {
 	return true
 }
 
-// scXrayWins: name milik domain Xray (domain yang lebih spesifik menang kalau
-// keduanya cocok, misalnya x.ns.contoh.com di bawah ns.contoh.com).
+// scXrayWins: name milik domain Xray atau alias Xray (sc-fast29; domain yang lebih
+// spesifik menang kalau keduanya cocok, misalnya x.ns.contoh.com di bawah
+// ns.contoh.com).
 func scXrayWins(name, domain dns.Name) bool {
-	if len(scXrayDomain) == 0 || !scNameHasSuffix(name, scXrayDomain) {
-		return false
-	}
-	return len(scXrayDomain) > len(domain) || !scNameHasSuffix(name, domain)
+	isXray, matchedLen := scAliasMatch(name, domain)
+	return matchedLen > 0 && isXray
 }
 
 // scTrimTunnelDomain menggantikan name.TrimSuffix(domain) di responseFor.
 func scTrimTunnelDomain(name, domain dns.Name) (dns.Name, bool) {
-	if scXrayWins(name, domain) {
-		return name[:len(name)-len(scXrayDomain)], true
+	_, matchedLen := scAliasMatch(name, domain)
+	if matchedLen > 0 {
+		return name[:len(name)-matchedLen], true
 	}
 	return name.TrimSuffix(domain)
 }

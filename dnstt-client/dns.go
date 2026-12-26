@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"www.bamsoftware.com/git/dnstt.git/dns"
+	"www.bamsoftware.com/git/dnstt.git/xq"
 	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
 )
 
@@ -305,7 +306,11 @@ func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) 
 	base32Encoding.Encode(encoded, decoded)
 	encoded = bytes.ToLower(encoded)
 	labels := chunks(encoded, 63)
-	labels = append(labels, c.domain...)
+	if scXqClientEnabled() { // sc-fast31
+		labels = xq.AppendLabel(labels, c.domain)
+	} else {
+		labels = append(labels, c.domain...)
+	}
 	name, err := dns.NewName(labels)
 	if err != nil {
 		return fmt.Errorf("encode DNS query name (domain=%s payload=%d): %w", c.domain, len(p), err)
