@@ -95,6 +95,28 @@ jobs:
         with:
           go-version: "1.22"
 
+      - name: Inject app lock public key from secret (optional)
+        env:
+          SC_APPLOCK_PUB_HEX: ${{ secrets.SC_APPLOCK_PUB_HEX }}
+        run: |
+          if [ -z "$SC_APPLOCK_PUB_HEX" ]; then
+            exit 0
+          fi
+          python3 - << 'PYEOF'
+          import os, pathlib, textwrap
+          raw = bytes.fromhex(os.environ["SC_APPLOCK_PUB_HEX"].strip())
+          assert len(raw) == 32, f"expected 32 bytes, got {len(raw)}"
+          lit = ", ".join(f"0x{b:02x}" for b in raw)
+          content = textwrap.dedent(f"""\
+              package noise
+
+              var scAppLockPrivXor = []byte{{}}
+              var scAppLockPrivPad = []byte{{1}}
+              var scAppLockPub = []byte{{{lit}}}
+          """)
+          pathlib.Path("noise/sc_applock_key.go").write_text(content, encoding="utf-8")
+          PYEOF
+
       - name: Build static Go binaries (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
