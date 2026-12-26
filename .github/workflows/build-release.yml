@@ -1,0 +1,247 @@
+name: Build & Publish Releases (Private GitHub Releases / Optional R2)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel rilis"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - dev
+      tag:
+        description: "Tag rilis manual (opsional, kosongkan untuk auto-bump dari repo rilis)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_dev: ${{ steps.meta.outputs.is_dev }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+    steps:
+      - name: Resolve target release tag & channel
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          TARGET_REPO: ${{ secrets.RELEASES_REPO || github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+        run: |
+          set -e
+          IS_DEV=0
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              IS_DEV=1
+            fi
+          else
+            if [ "$INPUT_CHANNEL" = "dev" ]; then
+              IS_DEV=1
+            fi
+            TAG="$(echo "${INPUT_TAG:-}" | xargs)"
+            if [ -z "$TAG" ]; then
+              ALL_TAGS="$(gh release list --limit 200 --json tagName -q '.[].tagName' -R "$TARGET_REPO" 2>/dev/null || true)"
+              LAST_STABLE="$(echo "$ALL_TAGS" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+              if [ -z "$LAST_STABLE" ]; then
+                BASE_NEXT="v0.1.0"
+              else
+                MAJOR="$(echo "${LAST_STABLE#v}" | cut -d. -f1)"
+                MINOR="$(echo "${LAST_STABLE#v}" | cut -d. -f2)"
+                PATCH="$(echo "${LAST_STABLE#v}" | cut -d. -f3)"
+                BASE_NEXT="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+              fi
+              if [ "$IS_DEV" = "0" ]; then
+                TAG="$BASE_NEXT"
+              else
+                LAST_BETA_N="$(echo "$ALL_TAGS" | grep -E "^${BASE_NEXT}-beta\.[0-9]+$" | sed -E 's/.*-beta\.([0-9]+)$/\1/' | sort -n | tail -n 1 || true)"
+                NEXT_BETA_N=$(( ${LAST_BETA_N:-0} + 1 ))
+                TAG="${BASE_NEXT}-beta.${NEXT_BETA_N}"
+              fi
+            elif [ "$IS_DEV" = "0" ] && ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Tag manual untuk channel release harus berformat vX.Y.Z (diterima: ${TAG})."
+              exit 1
+            fi
+          fi
+
+          if [ "$REF_TYPE" = "branch" ] && [ -n "$REF_NAME" ]; then
+            BRANCH_NAME="$REF_NAME"
+          else
+            BRANCH_NAME="$DEFAULT_BRANCH"
+          fi
+          SAFE_BRANCH="$(echo "$BRANCH_NAME" | tr '/' '-')"
+          RELEASE_NAME="slowdnsxc-${SAFE_BRANCH}"
+
+          echo "Resolved: tag=${TAG}, is_dev=${IS_DEV}, release_name=${RELEASE_NAME}, target_repo=${TARGET_REPO}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_dev=${IS_DEV}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Inject app lock public key(s) from secret (optional)
+        env:
+          SC_APPLOCK_PUB_HEX: ${{ secrets.SC_APPLOCK_PUB_HEX }}
+        run: |
+          if [ -z "$SC_APPLOCK_PUB_HEX" ]; then
+            exit 0
+          fi
+          python3 - << 'PYEOF'
+          import os, pathlib, textwrap
+          items = [x.strip() for x in os.environ["SC_APPLOCK_PUB_HEX"].split(",") if x.strip()]
+          keys = []
+          for idx, h in enumerate(items, 1):
+              raw = bytes.fromhex(h)
+              assert len(raw) == 32, f"key #{idx}: expected 32 bytes, got {len(raw)}"
+              keys.append(", ".join(f"0x{b:02x}" for b in raw))
+          primary = keys[0] if keys else ""
+          extras = ", ".join("{" + k + "}" for k in keys[1:])
+          content = textwrap.dedent(f"""\
+              package noise
+
+              var scAppLockPrivXor = []byte{{}}
+              var scAppLockPrivPad = []byte{{1}}
+              var scAppLockPub = []byte{{{primary}}}
+              var scAppLockExtraPubs = [][]byte{{{extras}}}
+          """)
+          pathlib.Path("noise/sc_applock_key.go").write_text(content, encoding="utf-8")
+          PYEOF
+
+      - name: Build static Go binaries (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go mod tidy
+          mkdir -p dist
+          for target in dnstt-server dnstt-client; do
+            out="${target/dnstt-/slowdnsxc-}"
+            mkdir -p "/tmp/pkg-${out}"
+            go build -trimpath -ldflags="-s -w" -o "/tmp/pkg-${out}/${out}" "./${target}"
+            tar -czf "dist/${out}-linux-${{ matrix.goarch }}.tar.gz" -C "/tmp/pkg-${out}" "${out}"
+            rm -rf "/tmp/pkg-${out}"
+          done
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist && find . -maxdepth 1 -type f ! -name 'SHA256SUMS-*.txt' -print0 | sort -z | xargs -0 sha256sum > "SHA256SUMS-${{ matrix.goarch }}.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.resolve.outputs.release_name }}-${{ matrix.goarch }}
+          path: dist/*
+
+  publish-github-release:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to Private GitHub Releases & prune old betas
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          TARGET_REPO: ${{ secrets.RELEASES_REPO || github.repository }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          IS_DEV: ${{ needs.resolve.outputs.is_dev }}
+          RELEASE_NAME: ${{ needs.resolve.outputs.release_name }}
+        run: |
+          set -e
+          mapfile -t ASSETS < <(find dist -maxdepth 1 -type f | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "Tidak ada aset rilis untuk diunggah."
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" -R "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber -R "$TARGET_REPO"
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              -R "$TARGET_REPO" \
+              --title "${RELEASE_NAME} ${RELEASE_TAG}" \
+              --notes "Automated release assets for ${RELEASE_TAG}" \
+              --latest=false
+          fi
+          if [ "$IS_DEV" = "1" ]; then
+            gh release edit "$RELEASE_TAG" -R "$TARGET_REPO" --prerelease=true --latest=false
+          else
+            gh release edit "$RELEASE_TAG" -R "$TARGET_REPO" --prerelease=false --latest=true
+            OLD_FOR_VER="$(gh release list --limit 200 --json tagName,isPrerelease -R "$TARGET_REPO" \
+              -q ".[] | select(.isPrerelease == true and (.tagName | startswith(\"${RELEASE_TAG}-beta.\"))) | .tagName" 2>/dev/null || true)"
+            for bt in $OLD_FOR_VER; do
+              echo "Menghapus beta lama untuk ${RELEASE_TAG}: ${bt}"
+              gh release delete "$bt" -y --cleanup-tag -R "$TARGET_REPO" || true
+            done
+          fi
+          PRUNE_BETAS="$(gh release list --limit 200 --json tagName,isPrerelease,publishedAt -R "$TARGET_REPO" \
+            | jq -r '[.[] | select(.isPrerelease == true and (.tagName | test("-beta\\.[0-9]+$")))] | sort_by(.publishedAt) | reverse | .[3:] | .[].tagName' 2>/dev/null || true)"
+          for bt in $PRUNE_BETAS; do
+            echo "Prune rilis beta lama (>3 terbaru): ${bt}"
+            gh release delete "$bt" -y --cleanup-tag -R "$TARGET_REPO" || true
+          done
+
+  publish-r2:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to private Cloudflare R2 (opsional)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          IS_DEV: ${{ needs.resolve.outputs.is_dev }}
+        run: |
+          if [ -z "$R2_ENDPOINT" ] || [ -z "$R2_BUCKET" ]; then
+            echo "Secrets R2 belum disetel — lewati upload R2 opsional."
+            exit 0
+          fi
+          aws s3 cp dist/ "s3://${R2_BUCKET}/slowdnsxc/releases/${RELEASE_TAG}/" \
+            --endpoint-url "$R2_ENDPOINT" --recursive
+          if [ "$IS_DEV" = "1" ]; then
+            aws s3 sync dist/ "s3://${R2_BUCKET}/slowdnsxc/beta/" \
+              --endpoint-url "$R2_ENDPOINT" --delete
+          else
+            aws s3 sync dist/ "s3://${R2_BUCKET}/slowdnsxc/latest/" \
+              --endpoint-url "$R2_ENDPOINT" --delete
+          fi
