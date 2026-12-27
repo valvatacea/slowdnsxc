@@ -255,3 +255,71 @@ func TestSCXqWaitDownlinkReady(t *testing.T) {
 		t.Fatalf("unexpected raw downlink after wake-up: ok=%v got=%x want=%x", ok, wire, want)
 	}
 }
+
+func TestSCXqRouteAndAliasSelection(t *testing.T) {
+	oldCfg := scXqCfg
+	oldXray := scXrayDomain
+	oldAliases := scAliases
+	oldSSHOff := scRouteSSHOff.Load()
+	oldXrayOff := scRouteXrayOff.Load()
+	defer func() {
+		scXqCfg = oldCfg
+		scXrayDomain = oldXray
+		scAliases = oldAliases
+		scRouteSSHOff.Store(oldSSHOff)
+		scRouteXrayOff.Store(oldXrayOff)
+	}()
+
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+	sshDomain, _ := dns.ParseName("ns.example.com")
+	xrayDomain, _ := dns.ParseName("nx.example.com")
+	sshAlias, _ := dns.ParseName("ns2.alt.example.net")
+	xrayAlias, _ := dns.ParseName("nx2.alt.example.net")
+
+	scXrayDomain = xrayDomain
+	scAliases = []scAliasEntry{
+		{domain: sshAlias, isXray: false},
+		{domain: xrayAlias, isXray: true},
+	}
+	scRouteSSHOff.Store(false)
+	scRouteXrayOff.Store(false)
+
+	cases := []struct {
+		qname string
+		want  int
+	}{
+		{"abc.0.ns.example.com", scRouteSSH},
+		{"abc.0.ns2.alt.example.net", scRouteSSH},
+		{"abc.0.nx.example.com", scRouteXray},
+		{"abc.0.nx2.alt.example.net", scRouteXray},
+	}
+	for _, tc := range cases {
+		qn, _ := dns.ParseName(tc.qname)
+		msg := &dns.Message{Question: []dns.Question{{Name: qn}}}
+		if !scXqIsLabel0Query(msg, sshDomain) {
+			t.Fatalf("expected %s to match label 0 query", tc.qname)
+		}
+		if got := scQueryRoute(msg, sshDomain); got != tc.want {
+			t.Fatalf("scQueryRoute(%s): got %d, want %d", tc.qname, got, tc.want)
+		}
+	}
+
+	// Verify first-match-wins route pinning on scXqSession.
+	var cid turbotunnel.ClientID
+	cid[0] = 0x99
+	sess := newScXqSession(cid, time.Now())
+	defer sess.Close()
+	sess.setRouteOnce(scRouteXray)
+	sess.setRouteOnce(scRouteSSH)
+	if got := sess.getRoute(); got != scRouteXray {
+		t.Fatalf("expected pinned route %d, got %d", scRouteXray, got)
+	}
+
+	// Verify ROUTE_XRAY=0 refuses Xray XQ query.
+	scRouteXrayOff.Store(true)
+	qn, _ := dns.ParseName("abc.0.nx2.alt.example.net")
+	msg := &dns.Message{Question: []dns.Question{{Name: qn}}}
+	if got := scQueryRoute(msg, sshDomain); got != scRouteRefused {
+		t.Fatalf("expected scRouteRefused when ROUTE_XRAY=0, got %d", got)
+	}
+}
