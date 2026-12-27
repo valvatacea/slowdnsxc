@@ -335,7 +335,7 @@ func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 		idx := pkt.Ack
 		if !s.hasChunkIdx {
 			s.hasChunkIdx = true
-			s.nextChunkIdx = idx
+			s.nextChunkIdx = 0
 		}
 		if int16(idx-s.nextChunkIdx) == 0 {
 			s.rxBuf.Write(pkt.Data)
