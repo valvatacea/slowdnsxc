@@ -23,6 +23,18 @@ import (
 var scAppLockClientOn atomic.Bool
 var scAppLockStrict atomic.Bool
 
+var (
+	scHsPrimaryOK atomic.Uint64
+	scHsExtraOK   atomic.Uint64
+	scHsNKOK      atomic.Uint64
+	scHsRejected  atomic.Uint64
+)
+
+// AppLockHandshakeStats returns and resets per-mode handshake counters.
+func AppLockHandshakeStats() (primary, extra, nk, rejected uint64) {
+	return scHsPrimaryOK.Swap(0), scHsExtraOK.Swap(0), scHsNKOK.Swap(0), scHsRejected.Swap(0)
+}
+
 // scAppPrivkey returns the app static private key, or nil when none is baked (server/source build).
 func scAppPrivkey() []byte {
 	if len(scAppLockPrivXor) == 0 || len(scAppLockPrivPad) == 0 {

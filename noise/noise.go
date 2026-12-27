@@ -202,7 +202,7 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 	// NK handshake is also accepted so earlier clients keep working during a rollout.
 	serverPubkey := PubkeyFromPrivkey(serverPrivkey)
 	var handshakeState *noise.HandshakeState
-	for _, mode := range scServerModes() {
+	for i, mode := range scServerModes() {
 		config := newConfigP(mode.pattern)
 		config.Initiator = false
 		config.StaticKeypair = noise.DHKey{
@@ -221,9 +221,17 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (io.ReadWriteCloser
 			continue
 		}
 		handshakeState = hs
+		if !mode.appLock {
+			scHsNKOK.Add(1)
+		} else if i == 0 {
+			scHsPrimaryOK.Add(1)
+		} else {
+			scHsExtraOK.Add(1)
+		}
 		break
 	}
 	if handshakeState == nil {
+		scHsRejected.Add(1)
 		return nil, errors.New("unexpected client payload")
 	}
 

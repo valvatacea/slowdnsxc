@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"www.bamsoftware.com/git/dnstt.git/noise"
 )
@@ -29,7 +30,19 @@ func scCheckAppLock() {
 // key via Noise_KK) and reject the anonymous handshake used by stock dnstt and earlier apps. It
 // needs a binary built with the app public key (the AutoSC prebuilt); a source build has none, so
 // the lock cannot engage and the server stays open to every client.
+func scAppLockStatsReport() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for range t.C {
+		primary, extra, nk, rejected := noise.AppLockHandshakeStats()
+		if primary+extra+nk+rejected > 0 {
+			log.Printf("app lock 1m: primary=%d extra=%d nk=%d reject=%d", primary, extra, nk, rejected)
+		}
+	}
+}
+
 func scApplyAppLock() {
+	go scAppLockStatsReport()
 	on := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("SLOWDNS_APP_LOCK"))) {
 	case "1", "on", "true", "yes":
