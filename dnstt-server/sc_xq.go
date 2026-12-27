@@ -26,8 +26,10 @@ const (
 	scXqDLFlagData     = 0x01
 	scXqDLFlagReject   = 0x04
 	scXqDefaultParkMs  = 100
-	scXqDefaultRTO     = 200 * time.Millisecond
-	scXqMaxDLChunkData = 160
+	scXqDefaultRTO            = 200 * time.Millisecond
+	scXqFastRetransmitCooldown = 60 * time.Millisecond
+	scXqMaxInitialExt          = 16
+	scXqMaxDLChunkData         = 160
 )
 
 type scXqConfig struct {
@@ -206,6 +208,8 @@ type scXqSession struct {
 	dlNextIdx    uint16
 	dlQueue      []scXqDLChunk
 	dlInflight   []scXqDLChunk
+	sackMaxIdx   uint16
+	hasSackMax   bool
 	parked       atomic.Int32
 	txReady      chan struct{}
 	closed       bool
@@ -365,6 +369,9 @@ func (s *scXqSession) ackDLChunksLocked(ack uint16) {
 		kept = append(kept, ch)
 	}
 	s.dlInflight = kept
+	if len(s.dlInflight) == 0 || (s.hasSackMax && int16(ack-s.sackMaxIdx) > 0) {
+		s.hasSackMax = false
+	}
 }
 
 func (s *scXqSession) sackDLChunksLocked(base uint16, bitmap []byte) {
@@ -378,6 +385,10 @@ func (s *scXqSession) sackDLChunksLocked(base uint16, bitmap []byte) {
 			bitIdx := int(diff) - 1
 			byteIdx := bitIdx / 8
 			if byteIdx < len(bitmap) && (bitmap[byteIdx]&(1<<uint(bitIdx%8))) != 0 {
+				if !s.hasSackMax || int16(ch.idx-s.sackMaxIdx) > 0 {
+					s.sackMaxIdx = ch.idx
+					s.hasSackMax = true
+				}
 				continue
 			}
 		}
@@ -507,7 +518,9 @@ func (s *scXqSession) buildRawDownlinkLocked(maxWire int, now time.Time) ([]byte
 	if avail > 0 {
 		for i := range s.dlInflight {
 			ch := &s.dlInflight[i]
-			if len(ch.data) <= avail && now.Sub(ch.sentAt) >= scXqDefaultRTO {
+			age := now.Sub(ch.sentAt)
+			fastRT := s.hasSackMax && int16(s.sackMaxIdx-ch.idx) > 0 && age >= scXqFastRetransmitCooldown
+			if len(ch.data) <= avail && (age >= scXqDefaultRTO || fastRT) {
 				ch.sentAt = now
 				ch.resent++
 				wire := make([]byte, 5+len(ch.data))
@@ -652,6 +665,13 @@ func scXqSendWire(dnsConn net.PacketConn, addr net.Addr, resp *dns.Message, wire
 	}
 }
 
+func scXqIsValidNewSessionPacket(pkt xq.Packet) bool {
+	if pkt.Flags != xq.FlagExt && pkt.Flags != (xq.FlagExt|xq.FlagAck) {
+		return false
+	}
+	return pkt.Ext <= scXqMaxInitialExt
+}
+
 func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSession, bool) {
 	scXqMu.Lock()
 	defer scXqMu.Unlock()
@@ -664,6 +684,23 @@ func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSessi
 	s := newScXqSession(cid, now)
 	scXqSessions[cid] = s
 	return s, true
+}
+
+func scXqGetOrCreateSessionForPacket(cid turbotunnel.ClientID, pkt xq.Packet, now time.Time) (*scXqSession, bool, bool) {
+	scXqMu.Lock()
+	defer scXqMu.Unlock()
+	if s, ok := scXqSessions[cid]; ok {
+		return s, false, false
+	}
+	if !scXqIsValidNewSessionPacket(pkt) {
+		return nil, false, true
+	}
+	if len(scXqSessions) >= scXqMaxSessions {
+		return nil, false, false
+	}
+	s := newScXqSession(cid, now)
+	scXqSessions[cid] = s
+	return s, true, false
 }
 
 func (s *scXqSession) setRouteOnce(route int) {
@@ -776,7 +813,16 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		}
 		return false
 	}
-	sess, created := scXqGetOrCreateSession(cid, now)
+	sess, created, rejected := scXqGetOrCreateSessionForPacket(cid, pkt, now)
+	if rejected {
+		if scXqCfg.debug {
+			log.Printf("XQ debug: cid=%x probe awal ditolak (flags=0x%02x ext=%d)", cid[:4], pkt.Flags, pkt.Ext)
+		}
+		if scXqCfg.dlMask == "" || scXqCfg.dlMask == "raw" {
+			scXqSendWire(dnsConn, addr, resp, []byte{scXqDLFlagReject, 0x00, 0x00})
+		}
+		return true
+	}
 	if sess == nil {
 		if scXqCfg.debug {
 			log.Printf("XQ debug: cid=%x sesi penuh (%d)", cid[:4], scXqMaxSessions)

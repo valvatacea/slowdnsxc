@@ -453,3 +453,99 @@ func TestSCXqSackBitmapAndRetransmitPriority(t *testing.T) {
 		t.Fatalf("expected retransmit of chunk 7 first, got chunk %d", gotIdx)
 	}
 }
+
+func TestSCXqRejectInvalidInitialProbe(t *testing.T) {
+	oldSessions := scXqSessions
+	defer func() { scXqSessions = oldSessions }()
+	scXqSessions = make(map[turbotunnel.ClientID]*scXqSession)
+
+	now := time.Now()
+	var badCID turbotunnel.ClientID
+	badCID[0] = 0xba
+
+	// Unknown CID with high ext, SACK frame, or reset must be rejected without allocating.
+	badPkts := []xq.Packet{
+		{Flags: xq.FlagExt, Ext: scXqMaxInitialExt + 1},
+		{Flags: xq.FlagExt | xq.FlagAck, Ext: 99},
+		{Flags: 0x12, Ext: 1},
+		{Flags: 0x13, Ext: 1},
+		{Flags: xq.FlagReset, Ext: 1},
+	}
+	for i, pkt := range badPkts {
+		sess, created, rejected := scXqGetOrCreateSessionForPacket(badCID, pkt, now)
+		if sess != nil || created || !rejected {
+			t.Fatalf("case %d (flags=0x%02x ext=%d): expected rejected=true, got sess=%v created=%v rejected=%v",
+				i, pkt.Flags, pkt.Ext, sess != nil, created, rejected)
+		}
+	}
+	if len(scXqSessions) != 0 {
+		t.Fatalf("expected 0 sessions allocated for invalid probes, got %d", len(scXqSessions))
+	}
+
+	// Valid initial packet (0x10 or 0x11 with ext <= 16) allocates a session.
+	var goodCID turbotunnel.ClientID
+	goodCID[0] = 0xaa
+	sess, created, rejected := scXqGetOrCreateSessionForPacket(goodCID, xq.Packet{Flags: xq.FlagExt, Ext: 2}, now)
+	if sess == nil || !created || rejected {
+		t.Fatalf("expected valid initial probe to create session, got sess=%v created=%v rejected=%v",
+			sess != nil, created, rejected)
+	}
+	// Existing session continues accepting high ext and SACK frames.
+	sess2, created2, rejected2 := scXqGetOrCreateSessionForPacket(goodCID, xq.Packet{Flags: 0x12, Ext: 300}, now)
+	if sess2 != sess || created2 || rejected2 {
+		t.Fatalf("expected existing session lookup to succeed for SACK frame")
+	}
+}
+
+func TestSCXqSackFastRetransmit(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, stallS: 30, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x91
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Send chunks 0..10 and queue chunk 11.
+	for i := 0; i < 11; i++ {
+		_, _ = sess.Write([]byte{byte(i)})
+		if _, _, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now); !ok {
+			t.Fatalf("failed sending chunk %d", i)
+		}
+	}
+	_, _ = sess.Write([]byte{0xee})
+
+	// SACK(base=7, bitmap=0x05) -> chunks 8 and 10 SACKed, chunk 7 and 9 remain inflight.
+	raw := []byte{0x12, 0x00, 0x20, 0x00, 0x07, 0x08, 0x00, 0x01, 0x05}
+	pkt, ok := xq.Parse(raw)
+	if !ok {
+		t.Fatalf("xq.Parse failed on SACK frame")
+	}
+	sess.ingestUplinkRaw(raw, pkt, now)
+
+	// Before fast-retransmit cooldown (30ms < 60ms), chunk 7 must NOT be retransmitted yet.
+	_, wireEarly, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(30*time.Millisecond))
+	if !ok || wireEarly[0] != scXqDLFlagData {
+		t.Fatalf("expected normal new-chunk send before cooldown, got ok=%v wire=%x", ok, wireEarly)
+	}
+	if idx := uint16(wireEarly[3])<<8 | uint16(wireEarly[4]); idx != 11 {
+		t.Fatalf("before cooldown expected queued chunk 11, got chunk %d", idx)
+	}
+
+	// Past fast-retransmit cooldown (65ms >= 60ms, < 200ms RTO), chunk 7 MUST fast-retransmit.
+	_, wireFast, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(65*time.Millisecond))
+	if !ok || wireFast[0] != scXqDLFlagData {
+		t.Fatalf("expected fast retransmit at 65ms, got ok=%v wire=%x", ok, wireFast)
+	}
+	if idx := uint16(wireFast[3])<<8 | uint16(wireFast[4]); idx != 7 {
+		t.Fatalf("expected fast retransmit of chunk 7, got chunk %d", idx)
+	}
+
+	// Immediately after retransmit (70ms), cooldown resets so chunk 7 is not sent again immediately.
+	_, wireCooldown, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(70*time.Millisecond))
+	if !ok || wireCooldown[0] != scXqDLFlagAck {
+		t.Fatalf("expected bare ACK during retransmit cooldown, got ok=%v wire=%x", ok, wireCooldown)
+	}
+}
