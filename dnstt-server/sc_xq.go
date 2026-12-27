@@ -20,7 +20,15 @@ import (
 	"www.bamsoftware.com/git/dnstt.git/xq"
 )
 
-const scXqMaxSessions = 1024
+const (
+	scXqMaxSessions    = 1024
+	scXqDLFlagAck      = 0x00
+	scXqDLFlagData     = 0x01
+	scXqDLFlagReject   = 0x04
+	scXqDefaultParkMs  = 100
+	scXqDefaultRTO     = 400 * time.Millisecond
+	scXqMaxDLChunkData = 180
+)
 
 type scXqConfig struct {
 	enabled bool
@@ -31,7 +39,7 @@ type scXqConfig struct {
 	stallS  int
 	dataAck bool
 	moreMin int
-	dlMask  string // "seed" (default), "echo", "off"
+	dlMask  string // "raw" (default, sc-fast31 wire format), "seed", "echo", "off"
 }
 
 var (
@@ -89,12 +97,14 @@ func scXqEnvMode(name string) bool {
 
 func scXqEnvDLMask(name string) string {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "off", "none", "0", "plain":
-		return "off"
+	case "seed":
+		return "seed"
 	case "echo", "same":
 		return "echo"
+	case "off", "none", "0", "plain":
+		return "off"
 	default:
-		return "seed"
+		return "raw"
 	}
 }
 
@@ -105,7 +115,7 @@ func scXqStart(privkey []byte, upstream string) {
 		enabled: scXqEnvMode("SLOWDNS_XQ"),
 		debug:   scXqEnvBool("SC_XQ_DEBUG", false),
 		window:  scXqEnvInt("SC_XQ_WINDOW", 64),
-		parkMs:  scXqEnvInt("SC_XQ_PARK_MS", 0),
+		parkMs:  scXqEnvInt("SC_XQ_PARK_MS", scXqDefaultParkMs),
 		parkMax: scXqEnvInt("SC_XQ_PARK_MAX", 8),
 		stallS:  scXqEnvInt("SC_XQ_STALL_S", 30),
 		dataAck: scXqEnvBool("SC_XQ_DATA_ACK", true),
@@ -123,7 +133,7 @@ func scXqStart(privkey []byte, upstream string) {
 	if !scXqCfg.enabled {
 		return
 	}
-	log.Printf("XQ (label 0): jendela %d chunk, parkir %v maks %d, dl-mask=%s",
+	log.Printf("XQ (label 0): jendela %d chunk, parkir %v maks %d, dl-mode=%s",
 		scXqCfg.window, time.Duration(scXqCfg.parkMs)*time.Millisecond, scXqCfg.parkMax, scXqCfg.dlMask)
 }
 
@@ -164,6 +174,13 @@ func scXqDecodeUplink(payload []byte) (turbotunnel.ClientID, byte, xq.Packet, bo
 	return cid, seed, pkt, true
 }
 
+type scXqDLChunk struct {
+	idx    uint16
+	data   []byte
+	sentAt time.Time
+	resent int
+}
+
 // scXqSession bridges one ClientID's XQ endpoint to a Noise/smux stream loop.
 type scXqSession struct {
 	cid          turbotunnel.ClientID
@@ -178,6 +195,9 @@ type scXqSession struct {
 	nextChunkIdx uint16
 	hasChunkIdx  bool
 	seenChunks   map[uint16][]byte
+	dlNextIdx    uint16
+	dlQueue      []scXqDLChunk
+	dlInflight   []scXqDLChunk
 	txReady      chan struct{}
 	closed       bool
 }
@@ -222,30 +242,56 @@ func (s *scXqSession) Read(p []byte) (int, error) {
 }
 
 func (s *scXqSession) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	n := s.ep.Sender.Write(p)
-	s.mu.Unlock()
-	if n > 0 {
-		select {
-		case s.txReady <- struct{}{}:
-		default:
+	// Preserve per-Write chunk boundaries (e.g. Noise 2B length header in chunk 0,
+	// 48B body in chunk 1), splitting only oversized writes for DNS answer limits.
+	for rem := p; len(rem) > 0; {
+		take := len(rem)
+		if take > scXqMaxDLChunkData {
+			take = scXqMaxDLChunkData
 		}
+		cp := make([]byte, take)
+		copy(cp, rem[:take])
+		s.dlQueue = append(s.dlQueue, scXqDLChunk{
+			idx:  s.dlNextIdx,
+			data: cp,
+		})
+		s.dlNextIdx++
+		rem = rem[take:]
 	}
-	return n, nil
+	s.ep.Sender.Write(p)
+	s.mu.Unlock()
+	select {
+	case s.txReady <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+func (s *scXqSession) hasDLReady() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode := scXqCfg.dlMask
+	if mode == "" || mode == "raw" {
+		return len(s.dlQueue) > 0
+	}
+	return s.ep.Sender.Pending() > 0 || s.ep.Sender.Inflight() > 0
 }
 
 func (s *scXqSession) waitForTX(timeout time.Duration) bool {
-	s.mu.Lock()
-	has := s.ep.Sender.Pending() > 0 || s.ep.Sender.Inflight() > 0
-	closed := s.closed
-	s.mu.Unlock()
-	if has {
+	if s.hasDLReady() {
 		return true
 	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
 	if closed || timeout <= 0 {
 		return false
 	}
@@ -304,9 +350,24 @@ func (s *scXqSession) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
+func (s *scXqSession) ackDLChunksLocked(ack uint16) {
+	if len(s.dlInflight) == 0 || ack == 0 {
+		return
+	}
+	kept := s.dlInflight[:0]
+	for _, ch := range s.dlInflight {
+		if int16(ack-ch.idx) > 0 {
+			continue
+		}
+		kept = append(kept, ch)
+	}
+	s.dlInflight = kept
+}
+
 // ingestUplink feeds decoded XQ uplink bytes into the ordered stream buffer.
 // Standard FlagData packets go through xq.Endpoint.HandlePacket; 1FTunnel 0x11
-// frames (FlagExt|FlagAck without FlagData) carry a 16-bit chunk index in Ack.
+// frames (FlagExt|FlagAck without FlagData) carry a 16-bit chunk index in Ack
+// and cumulative downlink ACK in Base.
 func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -319,6 +380,7 @@ func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 		s.rxCond.Broadcast()
 		return 0
 	}
+	s.ackDLChunksLocked(pkt.Base)
 	written := 0
 	if pkt.Flags&xq.FlagData != 0 {
 		s.ep.HandlePacket(pkt, now)
@@ -367,10 +429,60 @@ func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 	return written
 }
 
-// buildDownlink serializes the next XQ response frame and masks it according to SC_XQ_DL_MASK.
+// buildDownlink serializes the next XQ response frame according to SC_XQ_DL_MASK.
 func (s *scXqSession) buildDownlink(base uint16, maxWire int, now time.Time) (byte, []byte, bool) {
 	seed, wire, _, _, _, ok := s.buildDownlinkDetail(base, 0, maxWire, now)
 	return seed, wire, ok
+}
+
+func (s *scXqSession) buildRawDownlinkLocked(maxWire int, now time.Time) ([]byte, int, int, bool) {
+	if s.closed || maxWire < 3 {
+		return nil, 0, 0, false
+	}
+	ack := s.nextChunkIdx
+	if !s.hasChunkIdx {
+		ack = s.ep.Receiver.Ack()
+	}
+	avail := maxWire - 5
+	win := scXqCfg.window
+	if win <= 0 {
+		win = 64
+	}
+	if avail > 0 && len(s.dlQueue) > 0 && len(s.dlInflight) < win {
+		ch := s.dlQueue[0]
+		if len(ch.data) <= avail {
+			s.dlQueue = s.dlQueue[1:]
+			ch.sentAt = now
+			s.dlInflight = append(s.dlInflight, ch)
+			wire := make([]byte, 5+len(ch.data))
+			wire[0] = scXqDLFlagData
+			wire[1] = byte(ack >> 8)
+			wire[2] = byte(ack)
+			wire[3] = byte(ch.idx >> 8)
+			wire[4] = byte(ch.idx)
+			copy(wire[5:], ch.data)
+			return wire, len(s.dlQueue), len(s.dlInflight), true
+		}
+	}
+	if avail > 0 {
+		for i := range s.dlInflight {
+			ch := &s.dlInflight[i]
+			if len(ch.data) <= avail && now.Sub(ch.sentAt) >= scXqDefaultRTO {
+				ch.sentAt = now
+				ch.resent++
+				wire := make([]byte, 5+len(ch.data))
+				wire[0] = scXqDLFlagData
+				wire[1] = byte(ack >> 8)
+				wire[2] = byte(ack)
+				wire[3] = byte(ch.idx >> 8)
+				wire[4] = byte(ch.idx)
+				copy(wire[5:], ch.data)
+				return wire, len(s.dlQueue), len(s.dlInflight), true
+			}
+		}
+	}
+	wire := []byte{scXqDLFlagAck, byte(ack >> 8), byte(ack)}
+	return wire, len(s.dlQueue), len(s.dlInflight), true
 }
 
 func (s *scXqSession) buildDownlinkDetail(base uint16, inSeed byte, maxWire int, now time.Time) (byte, []byte, []byte, int, int, bool) {
@@ -378,8 +490,22 @@ func (s *scXqSession) buildDownlinkDetail(base uint16, inSeed byte, maxWire int,
 	defer s.mu.Unlock()
 	mode := scXqCfg.dlMask
 	if mode == "" {
-		mode = "seed"
+		mode = "raw"
 	}
+	if mode == "raw" {
+		wire, pending, inflight, ok := s.buildRawDownlinkLocked(maxWire, now)
+		if !ok {
+			return 0, nil, nil, pending, inflight, false
+		}
+		previewLen := len(wire)
+		if previewLen > 16 {
+			previewLen = 16
+		}
+		preview := make([]byte, previewLen)
+		copy(preview, wire[:previewLen])
+		return 0, wire, preview, pending, inflight, true
+	}
+
 	seedBytes := 0
 	if mode == "seed" {
 		seedBytes = 1
@@ -424,6 +550,34 @@ func (s *scXqSession) buildDownlinkDetail(base uint16, inSeed byte, maxWire int,
 		wire[0] = seed
 		copy(wire[1:], raw)
 		return seed, wire, preview, pending, inflight, true
+	}
+}
+
+func scXqSendWire(dnsConn net.PacketConn, addr net.Addr, resp *dns.Message, wire []byte) {
+	if dnsConn == nil || resp == nil || len(resp.Question) != 1 {
+		return
+	}
+	answers, err := dns.TunnelAnswers(resp.Question[0], responseTTL, wire)
+	if err != nil {
+		if scXqCfg.debug {
+			log.Printf("XQ debug: encode answer qtype=%d len=%dB: %v", resp.Question[0].Type, len(wire), err)
+		}
+		return
+	}
+	resp.Answer = answers
+	buf, err := scResponseWireFormat(resp)
+	if err != nil {
+		if scXqCfg.debug {
+			log.Printf("XQ debug: WireFormat: %v", err)
+		}
+		return
+	}
+	if len(buf) > maxUDPPayload {
+		buf = buf[:maxUDPPayload]
+		buf[2] |= 0x02 // TC = 1
+	}
+	if _, err := dnsConn.WriteTo(buf, addr); err != nil && scXqCfg.debug {
+		log.Printf("XQ debug: WriteTo: %v", err)
 	}
 }
 
@@ -492,7 +646,7 @@ func scXqServeSession(s *scXqSession, privkey []byte, upstream string) {
 
 // scXqHandleQuery intercepts label-"0" XQ queries in recvLoop, unmasks and
 // delivers uplink data to the per-ClientID session, and responds directly with
-// a masked XQ downlink packet.
+// an XQ downlink packet (unmasked sc-fast31 wire format by default).
 func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Message, domain dns.Name, payload []byte, size int) bool {
 	if !scXqCfg.enabled || !scXqIsLabel0Query(query, domain) {
 		return false
@@ -505,6 +659,13 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 	if !ok {
 		if scXqCfg.debug {
 			log.Printf("XQ debug: query=%s payload=%dB gagal decode/parse", query.Question[0].Name, len(payload))
+		}
+		if len(payload) == 0 {
+			return false
+		}
+		if scXqCfg.dlMask == "" || scXqCfg.dlMask == "raw" {
+			scXqSendWire(dnsConn, addr, resp, []byte{scXqDLFlagReject, 0x00, 0x00})
+			return true
 		}
 		return false
 	}
@@ -531,10 +692,10 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 	rxBytes := sess.ingestUplink(pkt, now)
 
 	waited := false
-	if rxBytes > 0 {
-		waitDur := 30 * time.Millisecond
-		if scXqCfg.parkMs > 0 {
-			waitDur = time.Duration(scXqCfg.parkMs) * time.Millisecond
+	if (rxBytes > 0 || pkt.Flags == xq.FlagExt) && !sess.hasDLReady() {
+		waitDur := time.Duration(scXqCfg.parkMs) * time.Millisecond
+		if waitDur <= 0 {
+			waitDur = scXqDefaultParkMs * time.Millisecond
 		}
 		waited = sess.waitForTX(waitDur)
 	}
@@ -544,8 +705,8 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		nameLen += len(label) + 1
 	}
 	maxWire := dns.TunnelCapacity(resp.Question[0].Type, size, nameLen)
-	if maxWire < 1+xq.HeaderLen(xq.FlagAck) {
-		maxWire = 1 + xq.HeaderLen(xq.FlagAck)
+	if maxWire < 5 {
+		maxWire = 5
 	}
 
 	outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, seed, maxWire, time.Now())
@@ -559,34 +720,13 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 				inPrev = inPrev[:16]
 			}
 		}
-		log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d seq=%d ack=%d data=%dB rx=%dB hex=%x) waited=%v out(ok=%v seed=0x%02x len=%dB max=%dB pend=%dB infl=%d hex=%x)",
+		log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d seq=%d ack=%d data=%dB rx=%dB hex=%x) waited=%v out(ok=%v seed=0x%02x len=%dB max=%dB pend=%d infl=%d hex=%x)",
 			cid[:4], seed, pkt.Flags, pkt.Ext, pkt.Base, pkt.Seq, pkt.Ack, len(pkt.Data), rxBytes, inPrev, waited, hasResp, outSeed, len(wire), maxWire, pending, inflight, outPrev)
 	}
-	if !hasResp || dnsConn == nil {
+	if !hasResp {
 		return true
 	}
-	answers, err := dns.TunnelAnswers(resp.Question[0], responseTTL, wire)
-	if err != nil {
-		if scXqCfg.debug {
-			log.Printf("XQ debug: encode answer qtype=%d len=%dB: %v", resp.Question[0].Type, len(wire), err)
-		}
-		return true
-	}
-	resp.Answer = answers
-	buf, err := scResponseWireFormat(resp)
-	if err != nil {
-		if scXqCfg.debug {
-			log.Printf("XQ debug: WireFormat: %v", err)
-		}
-		return true
-	}
-	if len(buf) > maxUDPPayload {
-		buf = buf[:maxUDPPayload]
-		buf[2] |= 0x02 // TC = 1
-	}
-	if _, err := dnsConn.WriteTo(buf, addr); err != nil && scXqCfg.debug {
-		log.Printf("XQ debug: WriteTo: %v", err)
-	}
+	scXqSendWire(dnsConn, addr, resp, wire)
 	return true
 }
 

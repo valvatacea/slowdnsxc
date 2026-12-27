@@ -59,7 +59,7 @@ func TestSCXqIsLabel0Query(t *testing.T) {
 func TestSCXqDecodeUplinkAndIngest(t *testing.T) {
 	oldCfg := scXqCfg
 	defer func() { scXqCfg = oldCfg }()
-	scXqCfg = scXqConfig{enabled: true, window: 64}
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
 
 	var wantCID turbotunnel.ClientID
 	copy(wantCID[:], []byte{0xe6, 0x4a, 0x16, 0x46, 0x6e, 0x82, 0x37, 0x29})
@@ -110,89 +110,58 @@ func TestSCXqDecodeUplinkAndIngest(t *testing.T) {
 	}
 }
 
-func TestSCXqDownlinkRoundTrip(t *testing.T) {
+func TestSCXqRawDownlinkFormat(t *testing.T) {
 	oldCfg := scXqCfg
 	defer func() { scXqCfg = oldCfg }()
-	scXqCfg = scXqConfig{enabled: true, window: 64}
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
 
 	var cid turbotunnel.ClientID
-	cid[0] = 0x42
+	cid[0] = 0xb0
 	now := time.Now()
 	sess := newScXqSession(cid, now)
 	defer sess.Close()
 
-	payload := []byte("hello-xq-downlink")
-	if _, err := sess.Write(payload); err != nil {
-		t.Fatalf("sess.Write: %v", err)
+	// Empty ACK after receiving uplink chunk 0 -> 00 00 01.
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 2, Base: 0, Ack: 0, Data: []byte{0x00, 0x30}}, now)
+	_, wire, _, pend, infl, ok := sess.buildDownlinkDetail(0, 0x6d, 128, now)
+	if !ok || pend != 0 || infl != 0 || !bytes.Equal(wire, []byte{0x00, 0x00, 0x01}) {
+		t.Fatalf("unexpected empty ack: ok=%v pend=%d infl=%d wire=%x", ok, pend, infl, wire)
 	}
-	seed, wire, ok := sess.buildDownlink(7, 128, now)
-	if !ok || len(wire) < 2 || wire[0] != seed {
-		t.Fatalf("buildDownlink failed: ok=%v len=%d seed=0x%02x", ok, len(wire), seed)
+
+	// Receive uplink chunk 1, then write 2B length + 4B body separately.
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 3, Base: 0, Ack: 1, Data: []byte{1, 2, 3, 4}}, now)
+	_, _ = sess.Write([]byte{0x00, 0x04})
+	_, _ = sess.Write([]byte{0xca, 0xfe, 0xba, 0xbe})
+
+	// Chunk 0: 01 00 02 00 00 00 04 (matches sc-fast31 12:15:39.915186).
+	_, wire0, _, pend0, infl0, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now)
+	want0 := []byte{0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04}
+	if !ok || pend0 != 1 || infl0 != 1 || !bytes.Equal(wire0, want0) {
+		t.Fatalf("chunk0 mismatch: ok=%v pend=%d infl=%d got=%x want=%x", ok, pend0, infl0, wire0, want0)
 	}
-	unmasked := make([]byte, len(wire)-1)
-	copy(unmasked, wire[1:])
-	xq.Unmask(seed, unmasked)
-	pkt, ok := xq.Parse(unmasked)
-	if !ok || pkt.Base != 7 || !bytes.Equal(pkt.Data, payload) {
-		t.Fatalf("roundtrip mismatch: ok=%v pkt=%+v", ok, pkt)
+
+	// Chunk 1: 01 00 02 00 01 ca fe ba be (matches sc-fast31 12:15:40.133100).
+	_, wire1, _, pend1, infl1, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now)
+	want1 := []byte{0x01, 0x00, 0x02, 0x00, 0x01, 0xca, 0xfe, 0xba, 0xbe}
+	if !ok || pend1 != 0 || infl1 != 2 || !bytes.Equal(wire1, want1) {
+		t.Fatalf("chunk1 mismatch: ok=%v pend=%d infl=%d got=%x want=%x", ok, pend1, infl1, wire1, want1)
 	}
-}
 
-func TestSCXqObserveQueryPassThrough(t *testing.T) {
-	oldCfg := scXqCfg
-	oldEP := scXqEP
-	defer func() {
-		scXqCfg = oldCfg
-		scXqEP = oldEP
-	}()
-
-	scXqCfg = scXqConfig{enabled: true, window: 64}
-	scXqEP = scXqNewEndpoint()
-
-	domain, _ := dns.ParseName("ns.example.com")
-	q0, _ := dns.ParseName("abc.0.ns.example.com")
-	msg0 := &dns.Message{Question: []dns.Question{{Name: q0}}}
-
-	frame := xq.ResetPacket(nil, 42)
-	if handled := scXqObserveQuery(msg0, domain, frame); handled {
-		t.Fatalf("observe-only hook must not swallow traffic yet")
+	// Before RTO, next poll sends bare ACK 00 00 02.
+	_, wire2, _, _, infl2, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now.Add(50*time.Millisecond))
+	if !ok || infl2 != 2 || !bytes.Equal(wire2, []byte{0x00, 0x00, 0x02}) {
+		t.Fatalf("poll ack mismatch: ok=%v infl=%d got=%x", ok, infl2, wire2)
 	}
-}
 
-func TestSCXqWaitDownlinkReady(t *testing.T) {
-	oldCfg := scXqCfg
-	defer func() { scXqCfg = oldCfg }()
-	scXqCfg = scXqConfig{enabled: true, window: 64}
-
-	var cid turbotunnel.ClientID
-	cid[0] = 0x55
-	now := time.Now()
-	sess := newScXqSession(cid, now)
-	defer sess.Close()
-
-	msg2 := []byte{0x00, 0x05, 1, 2, 3, 4, 5}
-	go func() {
-		time.Sleep(5 * time.Millisecond)
-		_, _ = sess.Write(msg2)
-	}()
-
-	if got := sess.waitForTX(100 * time.Millisecond); !got {
-		t.Fatalf("expected waitForTX to wake up when msg2 is written")
-	}
-	seed, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 0x42, 128, time.Now())
-	if !ok || len(wire) < 2 {
-		t.Fatalf("expected non-empty downlink after wake-up, ok=%v len=%d", ok, len(wire))
-	}
-	unmasked := make([]byte, len(wire)-1)
-	copy(unmasked, wire[1:])
-	xq.Unmask(seed, unmasked)
-	pkt, ok := xq.Parse(unmasked)
-	if !ok || !bytes.Equal(pkt.Data, msg2) {
-		t.Fatalf("unexpected downlink payload: ok=%v got=%x want=%x", ok, pkt.Data, msg2)
+	// Cumulative ACK via Base=2 clears both inflight chunks.
+	sess.ingestUplink(xq.Packet{Flags: 0x10, Ext: 4, Base: 2}, now.Add(100*time.Millisecond))
+	_, _, _, _, infl3, ok := sess.buildDownlinkDetail(2, 0x6e, 128, now.Add(500*time.Millisecond))
+	if !ok || infl3 != 0 {
+		t.Fatalf("expected 0 inflight after Base=2 ACK, got %d", infl3)
 	}
 }
 
-func TestSCXqDLMaskModesAndAck(t *testing.T) {
+func TestSCXqDownlinkRoundTripLegacyModes(t *testing.T) {
 	oldCfg := scXqCfg
 	defer func() { scXqCfg = oldCfg }()
 
@@ -236,5 +205,53 @@ func TestSCXqDLMaskModesAndAck(t *testing.T) {
 		if !ok || pkt.Base != 5 || pkt.Ack != 2 || !bytes.Equal(pkt.Data, []byte("ok")) {
 			t.Fatalf("mode=%s: parse mismatch ok=%v pkt=%+v", mode, ok, pkt)
 		}
+	}
+}
+
+func TestSCXqObserveQueryPassThrough(t *testing.T) {
+	oldCfg := scXqCfg
+	oldEP := scXqEP
+	defer func() {
+		scXqCfg = oldCfg
+		scXqEP = oldEP
+	}()
+
+	scXqCfg = scXqConfig{enabled: true, window: 64}
+	scXqEP = scXqNewEndpoint()
+
+	domain, _ := dns.ParseName("ns.example.com")
+	q0, _ := dns.ParseName("abc.0.ns.example.com")
+	msg0 := &dns.Message{Question: []dns.Question{{Name: q0}}}
+
+	frame := xq.ResetPacket(nil, 42)
+	if handled := scXqObserveQuery(msg0, domain, frame); handled {
+		t.Fatalf("observe-only hook must not swallow traffic yet")
+	}
+}
+
+func TestSCXqWaitDownlinkReady(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x55
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	msg2 := []byte{0x00, 0x05, 1, 2, 3, 4, 5}
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		_, _ = sess.Write(msg2)
+	}()
+
+	if got := sess.waitForTX(100 * time.Millisecond); !got {
+		t.Fatalf("expected waitForTX to wake up when msg2 is written")
+	}
+	_, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 0x42, 128, time.Now())
+	want := append([]byte{0x01, 0x00, 0x00, 0x00, 0x00}, msg2...)
+	if !ok || !bytes.Equal(wire, want) {
+		t.Fatalf("unexpected raw downlink after wake-up: ok=%v got=%x want=%x", ok, wire, want)
 	}
 }
