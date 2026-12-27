@@ -158,3 +158,36 @@ func TestSCXqObserveQueryPassThrough(t *testing.T) {
 		t.Fatalf("observe-only hook must not swallow traffic yet")
 	}
 }
+
+func TestSCXqWaitDownlinkReady(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x55
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	msg2 := []byte{0x00, 0x05, 1, 2, 3, 4, 5}
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		_, _ = sess.Write(msg2)
+	}()
+
+	if got := sess.waitForTX(100 * time.Millisecond); !got {
+		t.Fatalf("expected waitForTX to wake up when msg2 is written")
+	}
+	seed, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 128, time.Now())
+	if !ok || len(wire) < 2 {
+		t.Fatalf("expected non-empty downlink after wake-up, ok=%v len=%d", ok, len(wire))
+	}
+	unmasked := make([]byte, len(wire)-1)
+	copy(unmasked, wire[1:])
+	xq.Unmask(seed, unmasked)
+	pkt, ok := xq.Parse(unmasked)
+	if !ok || !bytes.Equal(pkt.Data, msg2) {
+		t.Fatalf("unexpected downlink payload: ok=%v got=%x want=%x", ok, pkt.Data, msg2)
+	}
+}

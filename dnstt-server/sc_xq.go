@@ -165,6 +165,7 @@ type scXqSession struct {
 	nextChunkIdx uint16
 	hasChunkIdx  bool
 	seenChunks   map[uint16][]byte
+	txReady      chan struct{}
 	closed       bool
 }
 
@@ -175,6 +176,7 @@ func newScXqSession(cid turbotunnel.ClientID, now time.Time) *scXqSession {
 		ep:         scXqNewEndpoint(),
 		lastSeen:   now,
 		seenChunks: make(map[uint16][]byte),
+		txReady:    make(chan struct{}, 1),
 	}
 	s.rxCond = sync.NewCond(&s.mu)
 	return s
@@ -208,11 +210,40 @@ func (s *scXqSession) Read(p []byte) (int, error) {
 
 func (s *scXqSession) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	return s.ep.Sender.Write(p), nil
+	n := s.ep.Sender.Write(p)
+	s.mu.Unlock()
+	if n > 0 {
+		select {
+		case s.txReady <- struct{}{}:
+		default:
+		}
+	}
+	return n, nil
+}
+
+func (s *scXqSession) waitForTX(timeout time.Duration) bool {
+	s.mu.Lock()
+	has := s.ep.Sender.Pending() > 0 || s.ep.Sender.Inflight() > 0
+	closed := s.closed
+	s.mu.Unlock()
+	if has {
+		return true
+	}
+	if closed || timeout <= 0 {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.txReady:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (s *scXqSession) Close() error {
@@ -325,25 +356,39 @@ func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 
 // buildDownlink serializes the next XQ response frame and masks it with a fresh seed byte.
 func (s *scXqSession) buildDownlink(base uint16, maxWire int, now time.Time) (byte, []byte, bool) {
+	seed, wire, _, _, _, ok := s.buildDownlinkDetail(base, maxWire, now)
+	return seed, wire, ok
+}
+
+func (s *scXqSession) buildDownlinkDetail(base uint16, maxWire int, now time.Time) (byte, []byte, []byte, int, int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || maxWire < 1+xq.HeaderLen(xq.FlagAck) {
-		return 0, nil, false
+		return 0, nil, nil, 0, 0, false
 	}
 	maxInner := maxWire - 1
 	raw, ok := s.ep.Build(nil, base, maxInner, true, now)
 	if !ok {
-		return 0, nil, false
+		return 0, nil, nil, s.ep.Sender.Pending(), s.ep.Sender.Inflight(), false
 	}
-	if s.ep.Sender.Pending() > 0 || s.ep.Sender.Inflight() > 0 {
+	pending := s.ep.Sender.Pending()
+	inflight := s.ep.Sender.Inflight()
+	if pending > 0 || inflight > 0 {
 		xq.SetMore(raw, true)
 	}
+	previewLen := len(raw)
+	if previewLen > 16 {
+		previewLen = 16
+	}
+	preview := make([]byte, previewLen)
+	copy(preview, raw[:previewLen])
+
 	seed := byte(atomic.AddUint32(&scXqSeedSeq, 1))
 	xq.Mask(seed, raw)
 	wire := make([]byte, 1+len(raw))
 	wire[0] = seed
 	copy(wire[1:], raw)
-	return seed, wire, true
+	return seed, wire, preview, pending, inflight, true
 }
 
 func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSession, bool) {
@@ -449,6 +494,15 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 	}
 	rxBytes := sess.ingestUplink(pkt, now)
 
+	waited := false
+	if rxBytes > 0 {
+		waitDur := 30 * time.Millisecond
+		if scXqCfg.parkMs > 0 {
+			waitDur = time.Duration(scXqCfg.parkMs) * time.Millisecond
+		}
+		waited = sess.waitForTX(waitDur)
+	}
+
 	nameLen := 1
 	for _, label := range resp.Question[0].Name {
 		nameLen += len(label) + 1
@@ -458,10 +512,19 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		maxWire = 1 + xq.HeaderLen(xq.FlagAck)
 	}
 
-	outSeed, wire, hasResp := sess.buildDownlink(pkt.Base, maxWire, now)
+	outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, maxWire, time.Now())
 	if scXqCfg.debug {
-		log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d ack=%d data=%dB rx=%dB) out(ok=%v seed=0x%02x len=%dB max=%dB)",
-			cid[:4], seed, pkt.Flags, pkt.Ext, pkt.Base, pkt.Ack, len(pkt.Data), rxBytes, hasResp, outSeed, len(wire), maxWire)
+		var inPrev []byte
+		if len(payload) > len(cid)+1 {
+			inPrev = make([]byte, len(payload)-len(cid)-1)
+			copy(inPrev, payload[len(cid)+1:])
+			xq.Unmask(seed, inPrev)
+			if len(inPrev) > 16 {
+				inPrev = inPrev[:16]
+			}
+		}
+		log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d seq=%d ack=%d data=%dB rx=%dB hex=%x) waited=%v out(ok=%v seed=0x%02x len=%dB max=%dB pend=%dB infl=%d hex=%x)",
+			cid[:4], seed, pkt.Flags, pkt.Ext, pkt.Base, pkt.Seq, pkt.Ack, len(pkt.Data), rxBytes, inPrev, waited, hasResp, outSeed, len(wire), maxWire, pending, inflight, outPrev)
 	}
 	if !hasResp || dnsConn == nil {
 		return true
