@@ -185,8 +185,6 @@ type scXqDLChunk struct {
 type scXqSession struct {
 	cid          turbotunnel.ClientID
 	conv         uint32
-	route        int
-	routeSet     bool
 	ep           *xq.Endpoint
 	mu           sync.Mutex
 	rxBuf        bytes.Buffer
@@ -597,35 +595,6 @@ func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSessi
 	return s, true
 }
 
-func (s *scXqSession) setRouteOnce(route int) {
-	s.mu.Lock()
-	if !s.routeSet {
-		s.route = route
-		s.routeSet = true
-	}
-	s.mu.Unlock()
-}
-
-func (s *scXqSession) getRoute() int {
-	s.mu.Lock()
-	route := s.route
-	s.mu.Unlock()
-	return route
-}
-
-func scXqDispatchStream(s *scXqSession, stream *smux.Stream, upstream, clientID string) error {
-	if s.getRoute() == scRouteXray {
-		if scRouteXrayOff.Load() {
-			return errSCRouteDisabled
-		}
-		return scHandleXrayStream(stream, s.conv, clientID)
-	}
-	if scRouteSSHOff.Load() {
-		return errSCRouteDisabled
-	}
-	return scHandleSSHStream(stream, upstream, s.conv, clientID)
-}
-
 func scXqServeSession(s *scXqSession, privkey []byte, upstream string) {
 	defer s.Close()
 	if len(privkey) == 0 {
@@ -668,7 +637,7 @@ func scXqServeSession(s *scXqSession, privkey []byte, upstream string) {
 				log.Printf("XQ end stream %08x:%d", s.conv, stream.ID())
 				stream.Close()
 			}()
-			if err := scXqDispatchStream(s, stream, upstream, clientID); err != nil {
+			if err := handleStream(stream, upstream, s.conv, clientID); err != nil {
 				log.Printf("XQ stream %08x:%d handleStream: %v", s.conv, stream.ID(), err)
 			}
 		}()
@@ -684,13 +653,6 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 	}
 	if resp == nil || len(resp.Question) != 1 || resp.Rcode() != dns.RcodeNoError {
 		return false
-	}
-	route := scQueryRoute(query, domain)
-	if route == scRouteRefused {
-		if scXqCfg.dlMask == "" || scXqCfg.dlMask == "raw" {
-			scXqSendWire(dnsConn, addr, resp, []byte{scXqDLFlagReject, 0x00, 0x00})
-		}
-		return true
 	}
 	now := time.Now()
 	cid, seed, pkt, ok := scXqDecodeUplink(payload)
@@ -714,10 +676,9 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		}
 		return true
 	}
-	sess.setRouteOnce(route)
 	if created {
 		if scXqCfg.debug {
-			log.Printf("XQ debug: begin session %08x cid=%x route=%d", sess.conv, cid[:4], route)
+			log.Printf("XQ debug: begin session %08x cid=%x", sess.conv, cid[:4])
 		}
 		go scXqServeSession(sess, scXqPrivKey, scXqUpstream)
 	}
