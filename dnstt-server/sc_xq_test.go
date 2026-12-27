@@ -323,3 +323,72 @@ func TestSCXqRouteAndAliasSelection(t *testing.T) {
 		t.Fatalf("expected scRouteRefused when ROUTE_XRAY=0, got %d", got)
 	}
 }
+
+func TestSCXqRawDownlinkDynamicSplit(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x31
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Write a 200B payload, then drain through small maxWire=105B (avail=100B).
+	payload := make([]byte, 200)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	_, _ = sess.Write(payload)
+
+	var reassembled []byte
+	for idx := uint16(0); idx < 2; idx++ {
+		_, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 105, now)
+		if !ok || len(wire) != 105 || wire[0] != scXqDLFlagData {
+			t.Fatalf("chunk %d: unexpected wire ok=%v len=%d flags=0x%02x", idx, ok, len(wire), wire[0])
+		}
+		gotIdx := uint16(wire[3])<<8 | uint16(wire[4])
+		if gotIdx != idx {
+			t.Fatalf("chunk %d: got idx=%d, want %d", idx, gotIdx, idx)
+		}
+		reassembled = append(reassembled, wire[5:]...)
+	}
+	if !bytes.Equal(reassembled, payload) {
+		t.Fatalf("reassembled payload mismatch: got %dB want %dB", len(reassembled), len(payload))
+	}
+}
+
+func TestSCXqRawNoSenderLeakAndStallReset(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, stallS: 5, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x88
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	_, _ = sess.Write([]byte("abcdef"))
+	if got := sess.ep.Sender.Pending(); got != 0 {
+		t.Fatalf("raw mode must not buffer into ep.Sender, got %d", got)
+	}
+
+	// Send chunk 0, trigger one retransmit past RTO, then verify stall reset after stallS.
+	_, wire0, _, _, infl0, ok := sess.buildDownlinkDetail(0, 0, 128, now)
+	if !ok || infl0 != 1 || wire0[0] != scXqDLFlagData {
+		t.Fatalf("unexpected initial send: ok=%v infl=%d wire=%x", ok, infl0, wire0)
+	}
+	_, wire1, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now.Add(scXqDefaultRTO+time.Millisecond))
+	if !ok || wire1[0] != scXqDLFlagData {
+		t.Fatalf("expected retransmit after RTO, got ok=%v wire=%x", ok, wire1)
+	}
+	_, wire2, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now.Add(scXqDefaultRTO+6*time.Second))
+	if !ok || !bytes.Equal(wire2, []byte{scXqDLFlagReject, 0x00, 0x00}) {
+		t.Fatalf("expected stall reset 040000, got ok=%v wire=%x", ok, wire2)
+	}
+	if !sess.closed {
+		t.Fatalf("expected session closed after stall reset")
+	}
+}
