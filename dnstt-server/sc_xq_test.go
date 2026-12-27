@@ -518,7 +518,7 @@ func TestSCXqSackFastRetransmit(t *testing.T) {
 	_, _ = sess.Write([]byte{0xee})
 
 	// SACK(base=7, bitmap=0x05) -> chunks 8 and 10 SACKed, chunk 7 and 9 remain inflight.
-	raw := []byte{0x12, 0x00, 0x20, 0x00, 0x07, 0x08, 0x00, 0x01, 0x05}
+	raw := []byte{0x12, 0x00, 0x20, 0x00, 0x07, 0x01, 0x00, 0x08, 0x05}
 	pkt, ok := xq.Parse(raw)
 	if !ok {
 		t.Fatalf("xq.Parse failed on SACK frame")
@@ -556,5 +556,42 @@ func TestSCXqSackFastRetransmit(t *testing.T) {
 	_, wireCooldown, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(75*time.Millisecond))
 	if !ok || wireCooldown[0] != scXqDLFlagAck {
 		t.Fatalf("expected bare ACK during retransmit cooldown, got ok=%v wire=%x", ok, wireCooldown)
+	}
+}
+
+func TestSCXqSackVariableBitmapLengths(t *testing.T) {
+	// bmLen=1 from 19:54:24 (cid=cd6d238c): flags=0x12 ext=0x0120 base=0x0031 bmLen=1 sackBase=0x0032 bm=0x03.
+	raw1 := []byte{0x12, 0x01, 0x20, 0x00, 0x31, 0x01, 0x00, 0x32, 0x03}
+	sb1, bm1, ok := scXqExtractSackBitmap(raw1)
+	if !ok || sb1 != 0x0032 || !bytes.Equal(bm1, []byte{0x03}) {
+		t.Fatalf("bmLen=1 mismatch: ok=%v sackBase=0x%04x bm=%x", ok, sb1, bm1)
+	}
+
+	// bmLen=2 from 20:06:56 (cid=9abf9fa6): flags=0x12 ext=0x02c4 base=0x00a5 bmLen=2 sackBase=0x00a6 bm=0xef06.
+	raw2 := []byte{0x12, 0x02, 0xc4, 0x00, 0xa5, 0x02, 0x00, 0xa6, 0xef, 0x06}
+	sb2, bm2, ok := scXqExtractSackBitmap(raw2)
+	if !ok || sb2 != 0x00a6 || !bytes.Equal(bm2, []byte{0xef, 0x06}) {
+		t.Fatalf("bmLen=2 mismatch: ok=%v sackBase=0x%04x bm=%x", ok, sb2, bm2)
+	}
+
+	// Verify 0xef06 clears 166..169, 171..173, 175, 176 while keeping 165, 170 (0xaa), 174 (0xae).
+	var cid turbotunnel.ClientID
+	cid[0] = 0x9a
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+	sess.mu.Lock()
+	for idx := uint16(165); idx <= 176; idx++ {
+		sess.dlInflight = append(sess.dlInflight, scXqDLChunk{idx: idx, data: []byte{byte(idx)}, sentAt: now})
+	}
+	sess.sackDLChunksLocked(sb2, bm2)
+	var left []uint16
+	for _, ch := range sess.dlInflight {
+		left = append(left, ch.idx)
+	}
+	sess.mu.Unlock()
+	wantLeft := []uint16{165, 170, 174}
+	if len(left) != len(wantLeft) || left[0] != 165 || left[1] != 170 || left[2] != 174 {
+		t.Fatalf("unexpected remaining inflight after bm=0xef06: got %v, want %v", left, wantLeft)
 	}
 }

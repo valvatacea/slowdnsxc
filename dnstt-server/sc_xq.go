@@ -374,15 +374,15 @@ func (s *scXqSession) ackDLChunksLocked(ack uint16) {
 	}
 }
 
-func (s *scXqSession) sackDLChunksLocked(base uint16, bitmap []byte) {
+func (s *scXqSession) sackDLChunksLocked(sackBase uint16, bitmap []byte) {
 	if len(s.dlInflight) == 0 || len(bitmap) == 0 {
 		return
 	}
 	kept := s.dlInflight[:0]
 	for _, ch := range s.dlInflight {
-		diff := int16(ch.idx - base)
-		if diff > 0 {
-			bitIdx := int(diff) - 1
+		diff := int16(ch.idx - sackBase)
+		if diff >= 0 {
+			bitIdx := int(diff)
 			byteIdx := bitIdx / 8
 			if byteIdx < len(bitmap) && (bitmap[byteIdx]&(1<<uint(bitIdx%8))) != 0 {
 				if !s.hasSackMax || int16(ch.idx-s.sackMaxIdx) > 0 {
@@ -397,16 +397,16 @@ func (s *scXqSession) sackDLChunksLocked(base uint16, bitmap []byte) {
 	s.dlInflight = kept
 }
 
-func scXqExtractSackBitmap(raw []byte) (base uint16, bitmap []byte, ok bool) {
-	if len(raw) < 8 || (raw[0] != 0x12 && raw[0] != 0x13) || raw[5] != 0x08 {
+func scXqExtractSackBitmap(raw []byte) (sackBase uint16, bitmap []byte, ok bool) {
+	if len(raw) < 9 || (raw[0] != 0x12 && raw[0] != 0x13) {
 		return 0, nil, false
 	}
-	base = uint16(raw[3])<<8 | uint16(raw[4])
-	bmLen := int(uint16(raw[6])<<8 | uint16(raw[7]))
+	bmLen := int(raw[5])
 	if bmLen <= 0 || len(raw) < 8+bmLen {
 		return 0, nil, false
 	}
-	return base, raw[8 : 8+bmLen], true
+	sackBase = uint16(raw[6])<<8 | uint16(raw[7])
+	return sackBase, raw[8 : 8+bmLen], true
 }
 
 // ingestUplink feeds decoded XQ uplink bytes into the ordered stream buffer.
