@@ -307,6 +307,7 @@ func TestAppLockMultiKeyHandshake(t *testing.T) {
 		if srvConn != nil {
 			srvConn.Close()
 		}
+		s.Close()
 		<-clientErrCh
 		return srvErr
 	}

@@ -26,7 +26,7 @@ jobs:
       - name: Run noise tests
         env:
           CGO_ENABLED: "0"
-        run: go test -v ./noise
+        run: go test -timeout 30s -v ./noise
 
       - name: Build slowdnsxc-server & slowdnsxc-client (amd64 & arm64)
         env:
