@@ -555,7 +555,7 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 			inPrev = make([]byte, len(payload)-len(cid)-1)
 			copy(inPrev, payload[len(cid)+1:])
 			xq.Unmask(seed, inPrev)
-			if len(inPrev) > 16 {
+			if pkt.Flags&xq.FlagData == 0 && len(inPrev) > 16 {
 				inPrev = inPrev[:16]
 			}
 		}
