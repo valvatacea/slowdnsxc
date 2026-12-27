@@ -392,3 +392,64 @@ func TestSCXqRawNoSenderLeakAndStallReset(t *testing.T) {
 		t.Fatalf("expected session closed after stall reset")
 	}
 }
+
+func TestSCXqSackBitmapAndRetransmitPriority(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, stallS: 30, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x85
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Seed 12 chunks (0..11) and mark 0..6 ACKed by Base=7, leaving 7..11 inflight.
+	for i := 0; i < 12; i++ {
+		_, _ = sess.Write([]byte{byte(i)})
+		_, _, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now)
+		if !ok {
+			t.Fatalf("failed sending chunk %d", i)
+		}
+	}
+	// Also enqueue one new chunk (idx 12) to verify retransmit wins over new data.
+	_, _ = sess.Write([]byte{0xee})
+
+	// Feed real 0x12 SACK bitmap from 18:58:35: base=7, tag=0x08, len=8, bitmap=55f1603ea80fa009.
+	// Byte 0 is 0x55 (0b01010101): relative to base=7 -> 8,10,12,14 SACKed; 7,9,11 still inflight.
+	raw := []byte{
+		0x12, 0x00, 0x65, 0x00, 0x07, 0x08, 0x00, 0x08,
+		0x55, 0xf1, 0x60, 0x3e, 0xa8, 0x0f, 0xa0, 0x09,
+	}
+	pkt, ok := xq.Parse(raw)
+	if !ok {
+		t.Fatalf("xq.Parse failed on SACK frame")
+	}
+	if n := sess.ingestUplinkRaw(raw, pkt, now); n != 0 {
+		t.Fatalf("SACK frame must not deliver uplink bytes, got %d", n)
+	}
+	if sess.ep.Receiver.Buffered() != 0 || sess.ep.Receiver.HasGap() {
+		t.Fatalf("SACK frame must not pollute ep.Receiver")
+	}
+	// Inflight should only contain 7, 9, 11 (8 and 10 removed by bitmap 0x55).
+	sess.mu.Lock()
+	var idxs []uint16
+	for _, ch := range sess.dlInflight {
+		idxs = append(idxs, ch.idx)
+	}
+	sess.mu.Unlock()
+	wantIdxs := []uint16{7, 9, 11}
+	if len(idxs) != len(wantIdxs) || idxs[0] != 7 || idxs[1] != 9 || idxs[2] != 11 {
+		t.Fatalf("unexpected inflight after SACK: got %v, want %v", idxs, wantIdxs)
+	}
+
+	// Past RTO, buildDownlinkDetail must retransmit chunk 7 BEFORE sending queued chunk 12 (0xee).
+	_, wire, _, pend, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(scXqDefaultRTO+time.Millisecond))
+	if !ok || wire[0] != scXqDLFlagData || pend != 1 {
+		t.Fatalf("expected retransmit with pending=1, got ok=%v flags=0x%02x pend=%d", ok, wire[0], pend)
+	}
+	gotIdx := uint16(wire[3])<<8 | uint16(wire[4])
+	if gotIdx != 7 {
+		t.Fatalf("expected retransmit of chunk 7 first, got chunk %d", gotIdx)
+	}
+}
