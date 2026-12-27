@@ -107,7 +107,20 @@ jobs:
         with:
           go-version: "1.22"
 
-      - name: Inject app lock public key(s) from secret (optional)
+      - name: Build client binary (CGO_ENABLED=0, tanpa app lock key)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go mod tidy
+          mkdir -p dist /tmp/pkg-slowdnsxc-client
+          go build -trimpath -ldflags="-s -w" -o "/tmp/pkg-slowdnsxc-client/slowdnsxc-client" "./dnstt-client"
+          tar -czf "dist/slowdnsxc-client-linux-${{ matrix.goarch }}.tar.gz" -C "/tmp/pkg-slowdnsxc-client" "slowdnsxc-client"
+          rm -rf /tmp/pkg-slowdnsxc-client
+
+      - name: Inject app lock public key(s) for server from secret (optional)
+        if: needs.resolve.outputs.is_dev == '0'
         env:
           SC_APPLOCK_PUB_HEX: ${{ secrets.SC_APPLOCK_PUB_HEX }}
         run: |
@@ -135,21 +148,16 @@ jobs:
           pathlib.Path("noise/sc_applock_key.go").write_text(content, encoding="utf-8")
           PYEOF
 
-      - name: Build static Go binaries (CGO_ENABLED=0)
+      - name: Build server binary (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: ${{ matrix.goarch }}
         run: |
-          go mod tidy
-          mkdir -p dist
-          for target in dnstt-server dnstt-client; do
-            out="${target/dnstt-/slowdnsxc-}"
-            mkdir -p "/tmp/pkg-${out}"
-            go build -trimpath -ldflags="-s -w" -o "/tmp/pkg-${out}/${out}" "./${target}"
-            tar -czf "dist/${out}-linux-${{ matrix.goarch }}.tar.gz" -C "/tmp/pkg-${out}" "${out}"
-            rm -rf "/tmp/pkg-${out}"
-          done
+          mkdir -p dist /tmp/pkg-slowdnsxc-server
+          go build -trimpath -ldflags="-s -w" -o "/tmp/pkg-slowdnsxc-server/slowdnsxc-server" "./dnstt-server"
+          tar -czf "dist/slowdnsxc-server-linux-${{ matrix.goarch }}.tar.gz" -C "/tmp/pkg-slowdnsxc-server" "slowdnsxc-server"
+          rm -rf /tmp/pkg-slowdnsxc-server
 
       - name: Generate SHA256SUMS
         run: |
