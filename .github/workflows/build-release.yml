@@ -128,14 +128,21 @@ jobs:
             exit 0
           fi
           python3 - << 'PYEOF'
-          import os, pathlib, textwrap
+          import hashlib, os, pathlib, textwrap
           items = [x.strip() for x in os.environ["SC_APPLOCK_PUB_HEX"].split(",") if x.strip()]
           keys = []
+          digests = []
           for idx, h in enumerate(items, 1):
               raw = bytes.fromhex(h)
               assert len(raw) == 32, f"key #{idx}: expected 32 bytes, got {len(raw)}"
               keys.append(", ".join(f"0x{b:02x}" for b in raw))
-          primary = keys[0] if keys else ""
+              digests.append(hashlib.sha256(raw).hexdigest()[:12])
+          assert keys, "SC_APPLOCK_PUB_HEX tidak memuat key 32-byte yang valid"
+          print(f"Injected {len(keys)} app lock public key(s):")
+          for idx, d in enumerate(digests):
+              role = "primary" if idx == 0 else f"extra #{idx}"
+              print(f"  - {role}: sha256={d}...")
+          primary = keys[0]
           extras = ", ".join("{" + k + "}" for k in keys[1:])
           content = textwrap.dedent(f"""\
               package noise

@@ -216,3 +216,111 @@ func TestUnexpectedPayload(t *testing.T) {
 		}
 	}()
 }
+
+func TestAppLockMultiKeyHandshake(t *testing.T) {
+	origPrivXor := scAppLockPrivXor
+	origPrivPad := scAppLockPrivPad
+	origPub := scAppLockPub
+	origExtras := scAppLockExtraPubs
+	origClientOn := scAppLockClientOn.Load()
+	origStrict := scAppLockStrict.Load()
+	defer func() {
+		scAppLockPrivXor = origPrivXor
+		scAppLockPrivPad = origPrivPad
+		scAppLockPub = origPub
+		scAppLockExtraPubs = origExtras
+		scAppLockClientOn.Store(origClientOn)
+		scAppLockStrict.Store(origStrict)
+	}()
+
+	serverPriv, err := GeneratePrivkey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPub := PubkeyFromPrivkey(serverPriv)
+
+	appPriv1, err := GeneratePrivkey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPub1 := PubkeyFromPrivkey(appPriv1)
+
+	appPriv2, err := GeneratePrivkey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPub2 := PubkeyFromPrivkey(appPriv2)
+
+	appPrivUnknown, err := GeneratePrivkey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPubUnknown := PubkeyFromPrivkey(appPrivUnknown)
+
+	// Server holds both appPub1 (primary) and appPub2 (extra), strict mode ON.
+	scAppLockPrivXor = nil
+	scAppLockPrivPad = []byte{1}
+	scAppLockPub = appPub1
+	scAppLockExtraPubs = [][]byte{appPub2}
+	SetServerAppLockStrict(true)
+
+	runHandshake := func(useKK bool, clientPriv, clientPub []byte) error {
+		c, s := net.Pipe()
+		defer s.Close()
+
+		clientErrCh := make(chan error, 1)
+		go func() {
+			defer c.Close()
+			var config noise.Config
+			if useKK {
+				config = newConfigP(noise.HandshakeKK)
+				config.StaticKeypair = noise.DHKey{Private: clientPriv, Public: clientPub}
+			} else {
+				config = newConfig()
+			}
+			config.Initiator = true
+			config.PeerStatic = serverPub
+			hs, err := noise.NewHandshakeState(config)
+			if err != nil {
+				clientErrCh <- err
+				return
+			}
+			msg, _, _, err := hs.WriteMessage(nil, nil)
+			if err != nil {
+				clientErrCh <- err
+				return
+			}
+			if err := writeMessage(c, msg); err != nil {
+				clientErrCh <- err
+				return
+			}
+			reply, err := readMessage(c)
+			if err != nil {
+				clientErrCh <- err
+				return
+			}
+			_, _, _, err = hs.ReadMessage(nil, reply)
+			clientErrCh <- err
+		}()
+
+		srvConn, srvErr := NewServer(s, serverPriv)
+		if srvConn != nil {
+			srvConn.Close()
+		}
+		<-clientErrCh
+		return srvErr
+	}
+
+	if err := runHandshake(true, appPriv1, appPub1); err != nil {
+		t.Errorf("primary key handshake failed: %v", err)
+	}
+	if err := runHandshake(true, appPriv2, appPub2); err != nil {
+		t.Errorf("extra key handshake failed: %v", err)
+	}
+	if err := runHandshake(true, appPrivUnknown, appPubUnknown); err == nil || err.Error() != "unexpected client payload" {
+		t.Errorf("unknown key expected unexpected client payload, got: %v", err)
+	}
+	if err := runHandshake(false, nil, nil); err == nil || err.Error() != "unexpected client payload" {
+		t.Errorf("NK handshake in strict mode expected unexpected client payload, got: %v", err)
+	}
+}
