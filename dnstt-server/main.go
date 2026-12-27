@@ -653,16 +653,16 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 		}
 		resp, payload := responseFor(&query, domain)
 		// Jalur yang OFF: NXDOMAIN tanpa sesi KCP (hemat CPU).
+		size := requesterPayloadSize(&query)
 		route := scQueryRoute(&query, domain)
 		if route == scRouteRefused {
 			if resp != nil && resp.Rcode() == dns.RcodeNoError {
 				resp.Flags |= dns.RcodeNameError
 			}
 			payload = nil
-		} else if scXqObserveQuery(&query, domain, payload) { // sc-fast31
+		} else if scXqHandleQuery(dnsConn, addr, &query, resp, domain, payload, size) { // sc-fast31
 			continue
 		}
-		size := requesterPayloadSize(&query)
 		// Extract the ClientID from the payload.
 		var clientID turbotunnel.ClientID
 		n := copy(clientID[:], payload)
@@ -1154,7 +1154,7 @@ func run(privkey []byte, domain dns.Name, upstream string, dnsConn net.PacketCon
 	stopReport := make(chan struct{})
 	defer close(stopReport)
 	scDupLoad()
-	scXqStart()
+	scXqStart(privkey, upstream)
 	go scCPUReport(cap(ch), stopReport)
 
 	// We could run multiple copies of sendLoop; that would allow more time

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"testing"
+	"time"
 
 	"www.bamsoftware.com/git/dnstt.git/dns"
+	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
 	"www.bamsoftware.com/git/dnstt.git/xq"
 )
 
@@ -50,6 +53,88 @@ func TestSCXqIsLabel0Query(t *testing.T) {
 	msgOther := &dns.Message{Question: []dns.Question{{Name: qOther}}}
 	if scXqIsLabel0Query(msgOther, domain) {
 		t.Fatalf("unrelated domain should not match label 0")
+	}
+}
+
+func TestSCXqDecodeUplinkAndIngest(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64}
+
+	var wantCID turbotunnel.ClientID
+	copy(wantCID[:], []byte{0xe6, 0x4a, 0x16, 0x46, 0x6e, 0x82, 0x37, 0x29})
+
+	makeWire := func(seed byte, inner []byte) []byte {
+		masked := make([]byte, len(inner))
+		copy(masked, inner)
+		xq.Mask(seed, masked)
+		out := make([]byte, 0, len(wantCID)+1+len(masked))
+		out = append(out, wantCID[:]...)
+		out = append(out, seed)
+		out = append(out, masked...)
+		return out
+	}
+
+	// Simulate 1FTunnel 0x11 frames: chunk 0 = 2B length, chunk 1 = body.
+	q2 := makeWire(0x68, []byte{0x11, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04})
+	q3 := makeWire(0x69, []byte{0x11, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0xde, 0xad, 0xbe, 0xef})
+
+	cid2, seed2, pkt2, ok := scXqDecodeUplink(q2)
+	if !ok || cid2 != wantCID || seed2 != 0x68 || pkt2.Flags != 0x11 || pkt2.Ext != 2 || pkt2.Ack != 0 {
+		t.Fatalf("unexpected q2 decode: ok=%v cid=%x seed=0x%02x pkt=%+v", ok, cid2, seed2, pkt2)
+	}
+	cid3, seed3, pkt3, ok := scXqDecodeUplink(q3)
+	if !ok || cid3 != wantCID || seed3 != 0x69 || pkt3.Flags != 0x11 || pkt3.Ext != 3 || pkt3.Ack != 1 {
+		t.Fatalf("unexpected q3 decode: ok=%v cid=%x seed=0x%02x pkt=%+v", ok, cid3, seed3, pkt3)
+	}
+
+	now := time.Now()
+	sess := newScXqSession(wantCID, now)
+	defer sess.Close()
+
+	// Deliver out of order (chunk 1 before chunk 0) to verify reassembly.
+	if n := sess.ingestUplink(pkt3, now); n != 0 {
+		t.Fatalf("expected chunk 1 buffered, got %d delivered", n)
+	}
+	if n := sess.ingestUplink(pkt2, now); n != 6 {
+		t.Fatalf("expected 6 bytes delivered after chunk 0, got %d", n)
+	}
+	got := make([]byte, 6)
+	_ = sess.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := sess.Read(got); err != nil || n != 6 {
+		t.Fatalf("sess.Read: n=%d err=%v", n, err)
+	}
+	want := []byte{0x00, 0x04, 0xde, 0xad, 0xbe, 0xef}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %x, want %x", got, want)
+	}
+}
+
+func TestSCXqDownlinkRoundTrip(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x42
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	payload := []byte("hello-xq-downlink")
+	if _, err := sess.Write(payload); err != nil {
+		t.Fatalf("sess.Write: %v", err)
+	}
+	seed, wire, ok := sess.buildDownlink(7, 128, now)
+	if !ok || len(wire) < 2 || wire[0] != seed {
+		t.Fatalf("buildDownlink failed: ok=%v len=%d seed=0x%02x", ok, len(wire), seed)
+	}
+	unmasked := make([]byte, len(wire)-1)
+	copy(unmasked, wire[1:])
+	xq.Unmask(seed, unmasked)
+	pkt, ok := xq.Parse(unmasked)
+	if !ok || pkt.Base != 7 || !bytes.Equal(pkt.Data, payload) {
+		t.Fatalf("roundtrip mismatch: ok=%v pkt=%+v", ok, pkt)
 	}
 }
 

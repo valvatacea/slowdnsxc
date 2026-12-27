@@ -28,6 +28,11 @@ jobs:
           CGO_ENABLED: "0"
         run: go test -timeout 30s -v ./noise
 
+      - name: Run XQ tests
+        env:
+          CGO_ENABLED: "0"
+        run: go test -timeout 30s -v -run TestSCXq ./dnstt-server
+
       - name: Build slowdnsxc-server & slowdnsxc-client (amd64 & arm64)
         env:
           CGO_ENABLED: "0"
