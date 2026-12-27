@@ -543,8 +543,17 @@ func TestSCXqSackFastRetransmit(t *testing.T) {
 		t.Fatalf("expected fast retransmit of chunk 7, got chunk %d", idx)
 	}
 
-	// Immediately after retransmit (70ms), cooldown resets so chunk 7 is not sent again immediately.
-	_, wireCooldown, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(70*time.Millisecond))
+	// Next eligible missing chunk below sackMaxIdx=10 is chunk 9 (sentAt=now, age 70ms >= 60ms).
+	_, wireFast9, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(70*time.Millisecond))
+	if !ok || wireFast9[0] != scXqDLFlagData {
+		t.Fatalf("expected fast retransmit of chunk 9 at 70ms, got ok=%v wire=%x", ok, wireFast9)
+	}
+	if idx := uint16(wireFast9[3])<<8 | uint16(wireFast9[4]); idx != 9 {
+		t.Fatalf("expected fast retransmit of chunk 9, got chunk %d", idx)
+	}
+
+	// Now both chunk 7 and chunk 9 are in cooldown, so 75ms must return bare ACK.
+	_, wireCooldown, _, _, _, ok := sess.buildDownlinkDetail(7, 0, 128, now.Add(75*time.Millisecond))
 	if !ok || wireCooldown[0] != scXqDLFlagAck {
 		t.Fatalf("expected bare ACK during retransmit cooldown, got ok=%v wire=%x", ok, wireCooldown)
 	}
