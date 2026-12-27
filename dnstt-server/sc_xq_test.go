@@ -179,7 +179,7 @@ func TestSCXqWaitDownlinkReady(t *testing.T) {
 	if got := sess.waitForTX(100 * time.Millisecond); !got {
 		t.Fatalf("expected waitForTX to wake up when msg2 is written")
 	}
-	seed, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 128, time.Now())
+	seed, wire, _, _, _, ok := sess.buildDownlinkDetail(0, 0x42, 128, time.Now())
 	if !ok || len(wire) < 2 {
 		t.Fatalf("expected non-empty downlink after wake-up, ok=%v len=%d", ok, len(wire))
 	}
@@ -189,5 +189,52 @@ func TestSCXqWaitDownlinkReady(t *testing.T) {
 	pkt, ok := xq.Parse(unmasked)
 	if !ok || !bytes.Equal(pkt.Data, msg2) {
 		t.Fatalf("unexpected downlink payload: ok=%v got=%x want=%x", ok, pkt.Data, msg2)
+	}
+}
+
+func TestSCXqDLMaskModesAndAck(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0x77
+	now := time.Now()
+
+	for _, mode := range []string{"seed", "echo", "off"} {
+		scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: mode}
+		sess := newScXqSession(cid, now)
+		sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 2, Base: 0, Ack: 0, Data: []byte{0x00, 0x02}}, now)
+		sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 3, Base: 0, Ack: 1, Data: []byte{0xaa, 0xbb}}, now)
+		_, _ = sess.Write([]byte("ok"))
+
+		seed, wire, prev, pending, _, ok := sess.buildDownlinkDetail(5, 0x33, 128, now)
+		_ = sess.Close()
+		if !ok || pending != 0 {
+			t.Fatalf("mode=%s: ok=%v pending=%d", mode, ok, pending)
+		}
+		if prev[0]&xq.FlagMore != 0 {
+			t.Fatalf("mode=%s: FlagMore must be clear when pending=0, got flags=0x%02x", mode, prev[0])
+		}
+		var inner []byte
+		switch mode {
+		case "off":
+			inner = append([]byte(nil), wire...)
+		case "echo":
+			if seed != 0x33 {
+				t.Fatalf("mode=echo: expected seed 0x33, got 0x%02x", seed)
+			}
+			inner = append([]byte(nil), wire...)
+			xq.Unmask(seed, inner)
+		case "seed":
+			if wire[0] != seed {
+				t.Fatalf("mode=seed: wire[0]=0x%02x != seed=0x%02x", wire[0], seed)
+			}
+			inner = append([]byte(nil), wire[1:]...)
+			xq.Unmask(seed, inner)
+		}
+		pkt, ok := xq.Parse(inner)
+		if !ok || pkt.Base != 5 || pkt.Ack != 2 || !bytes.Equal(pkt.Data, []byte("ok")) {
+			t.Fatalf("mode=%s: parse mismatch ok=%v pkt=%+v", mode, ok, pkt)
+		}
 	}
 }

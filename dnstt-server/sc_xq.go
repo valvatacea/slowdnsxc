@@ -31,6 +31,7 @@ type scXqConfig struct {
 	stallS  int
 	dataAck bool
 	moreMin int
+	dlMask  string // "seed" (default), "echo", "off"
 }
 
 var (
@@ -86,6 +87,17 @@ func scXqEnvMode(name string) bool {
 	}
 }
 
+func scXqEnvDLMask(name string) string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "off", "none", "0", "plain":
+		return "off"
+	case "echo", "same":
+		return "echo"
+	default:
+		return "seed"
+	}
+}
+
 // scXqStart loads SLOWDNS_XQ and SC_XQ_* settings at startup and stores
 // server credentials for spawning Noise/smux sessions on XQ label-0 clients.
 func scXqStart(privkey []byte, upstream string) {
@@ -98,6 +110,7 @@ func scXqStart(privkey []byte, upstream string) {
 		stallS:  scXqEnvInt("SC_XQ_STALL_S", 30),
 		dataAck: scXqEnvBool("SC_XQ_DATA_ACK", true),
 		moreMin: scXqEnvInt("SC_XQ_MORE_MIN", 1),
+		dlMask:  scXqEnvDLMask("SC_XQ_DL_MASK"),
 	}
 	scXqMu.Lock()
 	scXqPrivKey = append([]byte(nil), privkey...)
@@ -110,8 +123,8 @@ func scXqStart(privkey []byte, upstream string) {
 	if !scXqCfg.enabled {
 		return
 	}
-	log.Printf("XQ (label 0): jendela %d chunk, parkir %v maks %d",
-		scXqCfg.window, time.Duration(scXqCfg.parkMs)*time.Millisecond, scXqCfg.parkMax)
+	log.Printf("XQ (label 0): jendela %d chunk, parkir %v maks %d, dl-mask=%s",
+		scXqCfg.window, time.Duration(scXqCfg.parkMs)*time.Millisecond, scXqCfg.parkMax, scXqCfg.dlMask)
 }
 
 func scXqNewEndpoint() *xq.Endpoint {
@@ -354,26 +367,41 @@ func (s *scXqSession) ingestUplink(pkt xq.Packet, now time.Time) int {
 	return written
 }
 
-// buildDownlink serializes the next XQ response frame and masks it with a fresh seed byte.
+// buildDownlink serializes the next XQ response frame and masks it according to SC_XQ_DL_MASK.
 func (s *scXqSession) buildDownlink(base uint16, maxWire int, now time.Time) (byte, []byte, bool) {
-	seed, wire, _, _, _, ok := s.buildDownlinkDetail(base, maxWire, now)
+	seed, wire, _, _, _, ok := s.buildDownlinkDetail(base, 0, maxWire, now)
 	return seed, wire, ok
 }
 
-func (s *scXqSession) buildDownlinkDetail(base uint16, maxWire int, now time.Time) (byte, []byte, []byte, int, int, bool) {
+func (s *scXqSession) buildDownlinkDetail(base uint16, inSeed byte, maxWire int, now time.Time) (byte, []byte, []byte, int, int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || maxWire < 1+xq.HeaderLen(xq.FlagAck) {
+	mode := scXqCfg.dlMask
+	if mode == "" {
+		mode = "seed"
+	}
+	seedBytes := 0
+	if mode == "seed" {
+		seedBytes = 1
+	}
+	if s.closed || maxWire < seedBytes+xq.HeaderLen(xq.FlagAck) {
 		return 0, nil, nil, 0, 0, false
 	}
-	maxInner := maxWire - 1
+	maxInner := maxWire - seedBytes
 	raw, ok := s.ep.Build(nil, base, maxInner, true, now)
 	if !ok {
 		return 0, nil, nil, s.ep.Sender.Pending(), s.ep.Sender.Inflight(), false
 	}
+	if s.hasChunkIdx && len(raw) > 0 && raw[0]&xq.FlagAck != 0 {
+		ackOff := xq.HeaderLen(raw[0]) - 2
+		if ackOff >= 0 && ackOff+2 <= len(raw) {
+			raw[ackOff] = byte(s.nextChunkIdx >> 8)
+			raw[ackOff+1] = byte(s.nextChunkIdx)
+		}
+	}
 	pending := s.ep.Sender.Pending()
 	inflight := s.ep.Sender.Inflight()
-	if pending > 0 || inflight > 0 {
+	if pending > 0 {
 		xq.SetMore(raw, true)
 	}
 	previewLen := len(raw)
@@ -383,12 +411,20 @@ func (s *scXqSession) buildDownlinkDetail(base uint16, maxWire int, now time.Tim
 	preview := make([]byte, previewLen)
 	copy(preview, raw[:previewLen])
 
-	seed := byte(atomic.AddUint32(&scXqSeedSeq, 1))
-	xq.Mask(seed, raw)
-	wire := make([]byte, 1+len(raw))
-	wire[0] = seed
-	copy(wire[1:], raw)
-	return seed, wire, preview, pending, inflight, true
+	switch mode {
+	case "off":
+		return 0, raw, preview, pending, inflight, true
+	case "echo":
+		xq.Mask(inSeed, raw)
+		return inSeed, raw, preview, pending, inflight, true
+	default:
+		seed := byte(atomic.AddUint32(&scXqSeedSeq, 1))
+		xq.Mask(seed, raw)
+		wire := make([]byte, 1+len(raw))
+		wire[0] = seed
+		copy(wire[1:], raw)
+		return seed, wire, preview, pending, inflight, true
+	}
 }
 
 func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSession, bool) {
@@ -512,7 +548,7 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		maxWire = 1 + xq.HeaderLen(xq.FlagAck)
 	}
 
-	outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, maxWire, time.Now())
+	outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, seed, maxWire, time.Now())
 	if scXqCfg.debug {
 		var inPrev []byte
 		if len(payload) > len(cid)+1 {
