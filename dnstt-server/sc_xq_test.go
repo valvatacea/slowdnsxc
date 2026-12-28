@@ -133,21 +133,21 @@ func TestSCXqRawDownlinkFormat(t *testing.T) {
 	_, _ = sess.Write([]byte{0x00, 0x04})
 	_, _ = sess.Write([]byte{0xca, 0xfe, 0xba, 0xbe})
 
-	// Chunk 0: 01 00 02 00 00 00 04 (matches sc-fast31 12:15:39.915186).
+	// Chunk 0 with pending=1 sets FlagMore (0x08 -> 0x09), pcap-verified.
 	_, wire0, _, pend0, infl0, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now)
-	want0 := []byte{0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04}
+	want0 := []byte{0x09, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04}
 	if !ok || pend0 != 1 || infl0 != 1 || !bytes.Equal(wire0, want0) {
 		t.Fatalf("chunk0 mismatch: ok=%v pend=%d infl=%d got=%x want=%x", ok, pend0, infl0, wire0, want0)
 	}
 
-	// Chunk 1: 01 00 02 00 01 ca fe ba be (matches sc-fast31 12:15:40.133100).
+	// Chunk 1 with pending=0 clears FlagMore (0x01).
 	_, wire1, _, pend1, infl1, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now)
 	want1 := []byte{0x01, 0x00, 0x02, 0x00, 0x01, 0xca, 0xfe, 0xba, 0xbe}
 	if !ok || pend1 != 0 || infl1 != 2 || !bytes.Equal(wire1, want1) {
 		t.Fatalf("chunk1 mismatch: ok=%v pend=%d infl=%d got=%x want=%x", ok, pend1, infl1, wire1, want1)
 	}
 
-	// Before RTO, next poll sends bare ACK 00 00 02.
+	// Before TLP/RTO, next poll sends bare ACK 00 00 02.
 	_, wire2, _, _, infl2, ok := sess.buildDownlinkDetail(0, 0x6e, 128, now.Add(50*time.Millisecond))
 	if !ok || infl2 != 2 || !bytes.Equal(wire2, []byte{0x00, 0x00, 0x02}) {
 		t.Fatalf("poll ack mismatch: ok=%v infl=%d got=%x", ok, infl2, wire2)
@@ -158,6 +158,182 @@ func TestSCXqRawDownlinkFormat(t *testing.T) {
 	_, _, _, _, infl3, ok := sess.buildDownlinkDetail(2, 0x6e, 128, now.Add(500*time.Millisecond))
 	if !ok || infl3 != 0 {
 		t.Fatalf("expected 0 inflight after Base=2 ACK, got %d", infl3)
+	}
+}
+
+func TestSCXqDownlinkSackFormat(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xc1
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Receive chunk 0 in-order (nextChunkIdx=1), then OOO chunks 2 and 3.
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 1, Ack: 0, Data: []byte{0x01}}, now)
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 2, Ack: 2, Data: []byte{0x02}}, now)
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 3, Ack: 3, Data: []byte{0x03}}, now)
+
+	if !sess.hasOutOfOrder() {
+		t.Fatalf("expected hasOutOfOrder() == true")
+	}
+
+	// Bare SACK 0x02: ack=0x0001, bmLen=1, sackBase=0x0002, bm=0x03 (bits 0 and 1 -> idx 2 and 3).
+	_, wireSack, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now)
+	wantSack := []byte{0x02, 0x00, 0x01, 0x01, 0x00, 0x02, 0x03}
+	if !ok || !bytes.Equal(wireSack, wantSack) {
+		t.Fatalf("bare SACK mismatch: ok=%v got=%x want=%x", ok, wireSack, wantSack)
+	}
+
+	// Piggybacked DATA+SACK 0x03 when downlink data is queued.
+	_, _ = sess.Write([]byte{0xaa, 0xbb})
+	_, wireDataSack, _, _, _, ok := sess.buildDownlinkDetail(0, 0, 128, now)
+	wantDataSack := []byte{0x03, 0x00, 0x01, 0x01, 0x00, 0x02, 0x03, 0x00, 0x00, 0xaa, 0xbb}
+	if !ok || !bytes.Equal(wireDataSack, wantDataSack) {
+		t.Fatalf("DATA+SACK mismatch: ok=%v got=%x want=%x", ok, wireDataSack, wantDataSack)
+	}
+}
+
+func TestSCXqSackVariableBitmapLengths(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	cases := []struct {
+		name     string
+		raw      []byte
+		wantBase uint16
+		wantBM   []byte
+	}{
+		{
+			name:     "bmLen=1",
+			raw:      []byte{0x12, 0x00, 0x10, 0x00, 0x05, 0x01, 0x00, 0x06, 0x05},
+			wantBase: 6,
+			wantBM:   []byte{0x05},
+		},
+		{
+			name:     "bmLen=2",
+			raw:      []byte{0x12, 0x00, 0x11, 0xef, 0x06, 0x02, 0xef, 0x07, 0x01, 0x80},
+			wantBase: 0xef07,
+			wantBM:   []byte{0x01, 0x80},
+		},
+		{
+			name:     "bmLen=8",
+			raw:      []byte{0x12, 0x00, 0x12, 0x00, 0x10, 0x08, 0x00, 0x11, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+			wantBase: 0x0011,
+			wantBM:   []byte{0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+		},
+	}
+
+	for _, tc := range cases {
+		base, bm, ok := scXqExtractSackBitmap(tc.raw)
+		if !ok || base != tc.wantBase || !bytes.Equal(bm, tc.wantBM) {
+			t.Fatalf("%s: got ok=%v base=0x%x bm=%x, want base=0x%x bm=%x",
+				tc.name, ok, base, bm, tc.wantBase, tc.wantBM)
+		}
+	}
+
+	// Verify SACK clears only selectively-acked inflight chunks and never feeds rxBuf.
+	var cid turbotunnel.ClientID
+	cid[0] = 0xd4
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+	_, _ = sess.Write([]byte("0"))
+	_, _ = sess.Write([]byte("1"))
+	_, _ = sess.Write([]byte("2"))
+	sess.buildDownlinkDetail(0, 0, 128, now)
+	sess.buildDownlinkDetail(0, 0, 128, now.Add(5*time.Millisecond))
+	sess.buildDownlinkDetail(0, 0, 128, now.Add(10*time.Millisecond))
+
+	// bmLen=1, sackBase=1, bitmap=0x02 (bit 1 -> chunk idx 2 ACKed; idx 0 & 1 remain).
+	rawSack := []byte{0x12, 0x00, 0x05, 0x00, 0x00, 0x01, 0x00, 0x01, 0x02}
+	n := sess.ingestUplinkRaw(rawSack, xq.Packet{Flags: 0x12, Ext: 5, Base: 0}, now.Add(20*time.Millisecond))
+	if n != 0 {
+		t.Fatalf("SACK frame must not deliver bytes to rxBuf, got %d", n)
+	}
+	sess.mu.Lock()
+	gotInfl := len(sess.dlInflight)
+	sess.mu.Unlock()
+	if gotInfl != 2 {
+		t.Fatalf("expected 2 inflight chunks after selective SACK of idx 2, got %d", gotInfl)
+	}
+}
+
+func TestSCXqDynamicSplitSmallMaxWire(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xe1
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	payload := bytes.Repeat([]byte{0x42}, 80)
+	_, _ = sess.Write(payload)
+
+	// maxWire=35 -> header 5B + max 30B data per chunk.
+	_, wire0, _, pend0, infl0, ok := sess.buildDownlinkDetail(0, 0, 35, now)
+	if !ok || wire0[0] != 0x09 || len(wire0) != 35 || pend0 != 1 || infl0 != 1 {
+		t.Fatalf("split0 mismatch: ok=%v flags=0x%02x len=%d pend=%d infl=%d", ok, wire0[0], len(wire0), pend0, infl0)
+	}
+	_, wire1, _, pend1, infl1, ok := sess.buildDownlinkDetail(0, 0, 35, now)
+	if !ok || wire1[0] != 0x09 || len(wire1) != 35 || pend1 != 1 || infl1 != 2 {
+		t.Fatalf("split1 mismatch: ok=%v flags=0x%02x len=%d pend=%d infl=%d", ok, wire1[0], len(wire1), pend1, infl1)
+	}
+	_, wire2, _, pend2, infl2, ok := sess.buildDownlinkDetail(0, 0, 35, now)
+	if !ok || wire2[0] != 0x01 || len(wire2) != 25 || pend2 != 0 || infl2 != 3 {
+		t.Fatalf("split2 mismatch: ok=%v flags=0x%02x len=%d pend=%d infl=%d", ok, wire2[0], len(wire2), pend2, infl2)
+	}
+}
+
+func TestSCXqRackRetransmit(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xf2
+	t0 := time.Now()
+	sess := newScXqSession(cid, t0)
+	defer sess.Close()
+
+	_, _ = sess.Write([]byte("A"))
+	_, _ = sess.Write([]byte("B"))
+
+	sess.buildDownlinkDetail(0, 0, 128, t0)
+	sess.buildDownlinkDetail(0, 0, 128, t0.Add(35*time.Millisecond))
+
+	// SACK chunk 1 at t0+65ms (30ms sample); chunk 0 sent 35ms earlier triggers RACK.
+	rawSack := []byte{0x12, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x01}
+	sess.ingestUplinkRaw(rawSack, xq.Packet{Flags: 0x12, Ext: 1, Base: 0}, t0.Add(65*time.Millisecond))
+
+	_, wire, _, _, infl, ok := sess.buildDownlinkDetail(0, 0, 128, t0.Add(70*time.Millisecond))
+	want := []byte{0x01, 0x00, 0x00, 0x00, 0x00, 'A'}
+	if !ok || infl != 1 || !bytes.Equal(wire, want) {
+		t.Fatalf("expected RACK retransmit of chunk 0: ok=%v infl=%d got=%x want=%x", ok, infl, wire, want)
+	}
+}
+
+func TestSCXqRoutePinning(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 64, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xa9
+	sess := newScXqSession(cid, time.Now())
+	defer sess.Close()
+
+	sess.setRouteOnce(scRouteXray)
+	sess.setRouteOnce(scRouteSSH)
+	if got := sess.getRoute(); got != scRouteXray {
+		t.Fatalf("expected pinned route scRouteXray (%d), got %d", scRouteXray, got)
 	}
 }
 
