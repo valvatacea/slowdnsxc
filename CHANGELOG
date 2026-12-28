@@ -1,3 +1,8 @@
+## slowdnsxc-sc-fast31-rec v1.0.43
+
+Bump versi untuk pengujian alur otomatis unpack-zip.yml -> commit/push -> trigger ci.yml.
+Termasuk pembaruan unpack-zip.yml (listing non-rekursif embeddedfolderview, unduh 1 file versi tertinggi, fetch-depth 50 dengan grep commit unpack terakhir, serta trigger ci.yml via gh workflow run).
+
 ## v1.20260501.0
 
 Fixed an error in dnstt-server that could cause the server to stop
