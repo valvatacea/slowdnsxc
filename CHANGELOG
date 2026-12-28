@@ -1,3 +1,8 @@
+## slowdnsxc-sc-fast31-rec v1.0.44
+
+Cegah kombinasi FlagMore (0x08) dengan FlagSack (0x02) di encodeRawDownlinkFrame agar tidak mengirim flag 0x0b (disamakan dengan pcap orig: hanya 0x03 atau 0x09).
+Ditambahkan assertion regresi pada TestSCXqDownlinkSackAndAck.
+
 ## slowdnsxc-sc-fast31-rec v1.0.43
 
 Bump versi untuk pengujian alur otomatis unpack-zip.yml -> commit/push -> trigger ci.yml.

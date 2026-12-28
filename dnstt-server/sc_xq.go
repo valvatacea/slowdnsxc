@@ -681,7 +681,8 @@ func encodeRawDownlinkFrame(ack uint16, hasSack bool, sackBase uint16, sackBM []
 	}
 	if hasData {
 		flags |= scXqDLFlagData
-		if more {
+		// Match orig pcap: never combine FlagMore (0x08) with FlagSack (0x02) (no 0x0b).
+		if more && flags&scXqDLFlagSack == 0 {
 			flags |= scXqDLFlagMore
 		}
 		size += 2 + len(data)

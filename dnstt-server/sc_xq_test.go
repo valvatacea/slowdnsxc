@@ -195,6 +195,12 @@ func TestSCXqDownlinkSackFormat(t *testing.T) {
 	if !ok || !bytes.Equal(wireDataSack, wantDataSack) {
 		t.Fatalf("DATA+SACK mismatch: ok=%v got=%x want=%x", ok, wireDataSack, wantDataSack)
 	}
+
+	// Even when more=true, piggybacked DATA+SACK must stay 0x03 (never 0x0b).
+	wireDataMore := encodeRawDownlinkFrame(1, true, 2, []byte{0x03}, true, 0, []byte{0xaa, 0xbb}, true)
+	if !bytes.Equal(wireDataMore, wantDataSack) {
+		t.Fatalf("DATA+SACK+more must omit FlagMore: got=%x want=%x", wireDataMore, wantDataSack)
+	}
 }
 
 func TestSCXqSackVariableBitmapLengths(t *testing.T) {
