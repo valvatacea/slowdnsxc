@@ -202,7 +202,7 @@ func scXqExtractSackBitmap(raw []byte) (uint16, []byte, bool) {
 		return 0, nil, false
 	}
 	flags := raw[0]
-	if flags&xq.FlagData != 0 || flags&xq.FlagExt == 0 || flags&scXqDLFlagSack == 0 {
+	if flags != 0x12 && flags != 0x13 {
 		return 0, nil, false
 	}
 	bmLen := int(raw[5])
