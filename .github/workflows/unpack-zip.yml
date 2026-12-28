@@ -18,10 +18,10 @@ jobs:
         with:
           ref: sc-fast31-rec
           token: ${{ secrets.REPO_PUSH_TOKEN }}
-          fetch-depth: 1
+          fetch-depth: 50
 
       - name: Install gdown
-        run: pip install -q "gdown>=5.0.0"
+        run: pip install -q "gdown>=5.2.2,<6"
 
       - name: Check & download latest zip only
         env:
@@ -40,7 +40,6 @@ jobs:
               url,
               skip_download=True,
               quiet=True,
-              remaining_ok=True,
           )
           if not files:
               print("Tidak ada file ditemukan di folder Drive.")
@@ -50,7 +49,7 @@ jobs:
           candidates = []
           for f in files:
               # Hanya ambil file di root folder (abaikan subfolder seperti history/)
-              rel = f.local_path.replace("\\", "/")
+              rel = (getattr(f, "local_path", None) or getattr(f, "path", "")).replace("\\", "/")
               if "/" in rel.strip("/"):
                   continue
               name = os.path.basename(rel)
@@ -67,13 +66,14 @@ jobs:
           ver, zip_name, file_id = candidates[0]
           print(f"Versi terbaru di Drive: {zip_name} (id={file_id})")
 
-          last_msg = subprocess.check_output(
-              ["git", "log", "-1", "--pretty=%B"], text=True
+          last_unpack = subprocess.check_output(
+              ["git", "log", "--grep=^feat: update from ", "-1", "--pretty=%B"],
+              text=True,
           ).strip()
           tag = zip_name[:-4]
 
-          if os.environ.get("EVENT_NAME") == "schedule" and tag in last_msg:
-              print(f"Lewati: {tag} sudah ada di commit terakhir.")
+          if os.environ.get("EVENT_NAME") == "schedule" and tag in last_unpack:
+              print(f"Lewati: {tag} sudah ada di commit unpack terakhir.")
               sys.exit(0)
 
           out_path = "/tmp/sdns.zip"
