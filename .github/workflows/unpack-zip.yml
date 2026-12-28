@@ -1,56 +1,122 @@
-name: Unpack ZIP & Replace Repo
+name: Unpack Zip from Google Drive
 
 on:
+  schedule:
+    - cron: '*/15 * * * *'
   workflow_dispatch:
-  push:
-    branches:
-      - sc-fast31-rec
-    paths:
-      - "*.zip"
 
 jobs:
   unpack:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
+    env:
+      GDRIVE_FOLDER_URL: ${{ secrets.GDRIVE_FOLDER_URL }}
+      REPO_PUSH_TOKEN: ${{ secrets.REPO_PUSH_TOKEN }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           ref: sc-fast31-rec
           token: ${{ secrets.REPO_PUSH_TOKEN }}
+          fetch-depth: 1
 
-      - name: Ekstrak ZIP dan ganti isi repo
+      - name: Install gdown
+        run: pip install -q "gdown>=5.0.0"
+
+      - name: Check & download latest zip only
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          set -e
-          ZIP=$(ls -1 | grep -E '^slowdnsxc-sc-fast31-rec-v[0-9]+\.[0-9]+\.[0-9]+.*\.zip$' | sort -V | tail -n 1 || true)
-          if [ -z "$ZIP" ]; then
-            echo "Tidak ada file slowdnsxc-sc-fast31-rec-vX.Y.Z.zip di root repo."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then exit 1; fi
-            exit 0
-          fi
-          echo "Memproses: $ZIP"
-          rm -rf /tmp/sdns_unpack
-          mkdir -p /tmp/sdns_unpack
-          unzip -o "$ZIP" -d /tmp/sdns_unpack
-          SRC="/tmp/sdns_unpack/slowdnsxc-sc-fast31-rec"
-          if [ ! -d "$SRC" ]; then SRC="/tmp/sdns_unpack"; fi
+          python3 - << 'PY'
+          import os, re, subprocess, sys
+          import gdown
+
+          url = os.environ.get("GDRIVE_FOLDER_URL", "").strip()
+          if not url:
+              print("Secret GDRIVE_FOLDER_URL belum diset.", file=sys.stderr)
+              sys.exit(1)
+
+          files = gdown.download_folder(
+              url,
+              skip_download=True,
+              quiet=True,
+              remaining_ok=True,
+          )
+          if not files:
+              print("Tidak ada file ditemukan di folder Drive.")
+              sys.exit(0)
+
+          pat = re.compile(r"^slowdnsxc-sc-fast31-rec-v(\d+)\.(\d+)\.(\d+).*\.zip$")
+          candidates = []
+          for f in files:
+              # Hanya ambil file di root folder (abaikan subfolder seperti history/)
+              rel = f.local_path.replace("\\", "/")
+              if "/" in rel.strip("/"):
+                  continue
+              name = os.path.basename(rel)
+              m = pat.match(name)
+              if m:
+                  ver = tuple(int(x) for x in m.groups())
+                  candidates.append((ver, name, f.id))
+
+          if not candidates:
+              print("Tidak ada zip slowdnsxc-sc-fast31-rec-vX.Y.Z yang cocok di root folder.")
+              sys.exit(0)
+
+          candidates.sort(key=lambda x: x[0], reverse=True)
+          ver, zip_name, file_id = candidates[0]
+          print(f"Versi terbaru di Drive: {zip_name} (id={file_id})")
+
+          last_msg = subprocess.check_output(
+              ["git", "log", "-1", "--pretty=%B"], text=True
+          ).strip()
+          tag = zip_name[:-4]
+
+          if os.environ.get("EVENT_NAME") == "schedule" and tag in last_msg:
+              print(f"Lewati: {tag} sudah ada di commit terakhir.")
+              sys.exit(0)
+
+          out_path = "/tmp/sdns.zip"
+          gdown.download(id=file_id, output=out_path, quiet=False)
+          if not os.path.exists(out_path):
+              print("Gagal mengunduh file zip.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_ENV"], "a") as env_f:
+              env_f.write(f"ZIP_NAME={zip_name}\n")
+          PY
+
+      - name: Unpack and sync repository
+        if: env.ZIP_NAME != ''
+        run: |
+          rm -rf /tmp/unpack_src
+          mkdir -p /tmp/unpack_src
+          unzip -oq /tmp/sdns.zip -d /tmp/unpack_src
+
           rsync -a --delete \
             --exclude='.git' \
             --exclude='.github/workflows/unpack-zip.yml' \
-            "$SRC/" .
-          rm -rf /tmp/sdns_unpack
-          echo "COMMIT_MSG=feat: update from ${ZIP%.zip} [skip ci]" >> "$GITHUB_ENV"
+            /tmp/unpack_src/ ./
 
-      - name: Commit & Push
+          echo "COMMIT_MSG=feat: update from ${ZIP_NAME%.zip} [skip ci]" >> "$GITHUB_ENV"
+
+      - name: Commit and push changes
+        if: env.COMMIT_MSG != ''
         run: |
-          if [ -z "$COMMIT_MSG" ]; then
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if git diff --cached --quiet; then
-            echo "Tidak ada perubahan."
-            exit 0
+            echo "Tidak ada perubahan file."
+            echo "HAS_PUSH=0" >> "$GITHUB_ENV"
+          else
+            git commit -m "$COMMIT_MSG"
+            git push origin sc-fast31-rec
+            echo "HAS_PUSH=1" >> "$GITHUB_ENV"
           fi
-          git commit -m "$COMMIT_MSG"
-          git push origin sc-fast31-rec
+
+      - name: Trigger CI workflow
+        if: env.HAS_PUSH == '1'
+        env:
+          GH_TOKEN: ${{ secrets.REPO_PUSH_TOKEN }}
+        run: gh workflow run ci.yml --ref sc-fast31-rec
