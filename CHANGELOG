@@ -1,3 +1,8 @@
+## slowdnsxc-sc-fast31-rec v1.0.45
+
+Pindahkan waitForTX parking di scXqHandleQuery ke goroutine asinkron agar recvLoop tidak pernah terblokir 100ms saat burst query/SVCB (mencegah lonjakan latensi 3-6 detik).
+Tegakkan batas concurrent parking per sesi menggunakan SC_XQ_PARK_MAX (atomic.Int32) dan tambahkan closedCh + closeOnce agar waitForTX langsung bangun saat sesi ditutup.
+
 ## slowdnsxc-sc-fast31-rec v1.0.44
 
 Cegah kombinasi FlagMore (0x08) dengan FlagSack (0x02) di encodeRawDownlinkFrame agar tidak mengirim flag 0x0b (disamakan dengan pcap orig: hanya 0x03 atau 0x09).

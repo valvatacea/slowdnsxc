@@ -246,6 +246,9 @@ type scXqSession struct {
 	hasAckedIdx     bool
 	lastAckedSentAt time.Time
 	txReady         chan struct{}
+	parked          atomic.Int32
+	closedCh        chan struct{}
+	closeOnce       sync.Once
 	closed          bool
 }
 
@@ -259,6 +262,7 @@ func newScXqSession(cid turbotunnel.ClientID, now time.Time) *scXqSession {
 		seenChunks: make(map[uint16][]byte),
 		rto:        scXqDefaultRTO,
 		txReady:    make(chan struct{}, 1),
+		closedCh:   make(chan struct{}),
 	}
 	s.rxCond = sync.NewCond(&s.mu)
 	return s
@@ -375,9 +379,19 @@ func (s *scXqSession) waitForTX(timeout time.Duration) bool {
 	select {
 	case <-s.txReady:
 		return true
+	case <-s.closedCh:
+		return false
 	case <-timer.C:
 		return false
 	}
+}
+
+func (s *scXqSession) signalClosed() {
+	s.closeOnce.Do(func() {
+		if s.closedCh != nil {
+			close(s.closedCh)
+		}
+	})
 }
 
 func (s *scXqSession) Close() error {
@@ -389,6 +403,7 @@ func (s *scXqSession) Close() error {
 	s.closed = true
 	s.rxCond.Broadcast()
 	s.mu.Unlock()
+	s.signalClosed()
 
 	scXqMu.Lock()
 	if cur, ok := scXqSessions[s.cid]; ok && cur == s {
@@ -903,6 +918,7 @@ func scXqSweepStaleLocked(now time.Time) {
 		if closed || idle > maxIdle {
 			s.closed = true
 			s.rxCond.Broadcast()
+			s.signalClosed()
 			delete(scXqSessions, cid)
 		}
 		s.mu.Unlock()
@@ -919,6 +935,7 @@ func scXqGetOrCreateSession(cid turbotunnel.ClientID, now time.Time) (*scXqSessi
 			if stalled {
 				s.closed = true
 				s.rxCond.Broadcast()
+				s.signalClosed()
 			}
 			s.mu.Unlock()
 			if stalled {
@@ -1050,18 +1067,6 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 	}
 	rxBytes := sess.ingestUplinkRaw(raw, pkt, now)
 
-	// Pcap-verified parking behavior:
-	// - Bare ACK (0x00) parks up to SC_XQ_PARK_MS (100ms) waiting for DL data.
-	// - Downlink SACK (0x02) replies immediately (p50=0.8ms) when OOO chunks exist.
-	waited := false
-	if (rxBytes > 0 || pkt.Flags == xq.FlagExt) && !sess.hasDLReady() && !sess.hasOutOfOrder() {
-		waitDur := time.Duration(scXqCfg.parkMs) * time.Millisecond
-		if waitDur <= 0 {
-			waitDur = scXqDefaultParkMs * time.Millisecond
-		}
-		waited = sess.waitForTX(waitDur)
-	}
-
 	nameLen := 1
 	for _, label := range resp.Question[0].Name {
 		nameLen += len(label) + 1
@@ -1071,19 +1076,44 @@ func scXqHandleQuery(dnsConn net.PacketConn, addr net.Addr, query, resp *dns.Mes
 		maxWire = 5
 	}
 
-	outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, seed, maxWire, time.Now())
-	if scXqCfg.debug {
-		inPrev := raw
-		if pkt.Flags&xq.FlagData == 0 && len(inPrev) > 16 {
-			inPrev = inPrev[:16]
+	respond := func(inRaw []byte, waited bool) {
+		outSeed, wire, outPrev, pending, inflight, hasResp := sess.buildDownlinkDetail(pkt.Base, seed, maxWire, time.Now())
+		if scXqCfg.debug {
+			inPrev := inRaw
+			if pkt.Flags&xq.FlagData == 0 && len(inPrev) > 16 {
+				inPrev = inPrev[:16]
+			}
+			log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d seq=%d ack=%d data=%dB rx=%dB hex=%x) waited=%v out(ok=%v seed=0x%02x len=%dB max=%dB pend=%d infl=%d hex=%x)",
+				cid[:4], seed, pkt.Flags, pkt.Ext, pkt.Base, pkt.Seq, pkt.Ack, len(pkt.Data), rxBytes, inPrev, waited, hasResp, outSeed, len(wire), maxWire, pending, inflight, outPrev)
 		}
-		log.Printf("XQ debug: cid=%x in(seed=0x%02x flags=0x%02x ext=%d base=%d seq=%d ack=%d data=%dB rx=%dB hex=%x) waited=%v out(ok=%v seed=0x%02x len=%dB max=%dB pend=%d infl=%d hex=%x)",
-			cid[:4], seed, pkt.Flags, pkt.Ext, pkt.Base, pkt.Seq, pkt.Ack, len(pkt.Data), rxBytes, inPrev, waited, hasResp, outSeed, len(wire), maxWire, pending, inflight, outPrev)
+		if hasResp {
+			scXqSendWire(dnsConn, addr, resp, wire)
+		}
 	}
-	if !hasResp {
+
+	// Async parking so recvLoop never blocks under bursty traffic (e.g. SVCB QPS spikes).
+	// Respects SC_XQ_PARK_MAX concurrent parked polls per session; replies immediately when full or 0.
+	shouldPark := (rxBytes > 0 || pkt.Flags == xq.FlagExt) && !sess.hasDLReady() && !sess.hasOutOfOrder()
+	if shouldPark && scXqCfg.parkMax > 0 && sess.parked.Add(1) <= int32(scXqCfg.parkMax) {
+		waitDur := time.Duration(scXqCfg.parkMs) * time.Millisecond
+		if waitDur <= 0 {
+			waitDur = scXqDefaultParkMs * time.Millisecond
+		}
+		rawCopy := raw
+		if scXqCfg.debug {
+			rawCopy = append([]byte(nil), raw...)
+		}
+		go func() {
+			defer sess.parked.Add(-1)
+			waited := sess.waitForTX(waitDur)
+			respond(rawCopy, waited)
+		}()
 		return true
 	}
-	scXqSendWire(dnsConn, addr, resp, wire)
+	if shouldPark && scXqCfg.parkMax > 0 {
+		sess.parked.Add(-1)
+	}
+	respond(raw, false)
 	return true
 }
 

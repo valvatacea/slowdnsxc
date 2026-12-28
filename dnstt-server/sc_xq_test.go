@@ -437,3 +437,25 @@ func TestSCXqWaitDownlinkReady(t *testing.T) {
 		t.Fatalf("unexpected raw downlink after wake-up: ok=%v got=%x want=%x", ok, wire, want)
 	}
 }
+
+func TestSCXqWaitForTXWakesOnClose(t *testing.T) {
+	sess := newScXqSession(turbotunnel.ClientID{1, 2, 3, 4, 5, 6, 7, 8}, time.Now())
+	done := make(chan bool, 1)
+	start := time.Now()
+	go func() {
+		done <- sess.waitForTX(2 * time.Second)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	_ = sess.Close()
+	select {
+	case got := <-done:
+		if got {
+			t.Fatalf("waitForTX must return false when closed")
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("waitForTX took too long after Close: %v", elapsed)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("waitForTX did not wake up after Close")
+	}
+}
