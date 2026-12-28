@@ -21,42 +21,45 @@ jobs:
           fetch-depth: 50
 
       - name: Install gdown
-        run: pip install -q "gdown>=5.2.2,<6"
+        run: pip install -q "gdown>=5.2.2,<6" requests
 
       - name: Check & download latest zip only
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - << 'PY'
-          import os, re, subprocess, sys
-          import gdown
+          import html, os, re, subprocess, sys
+          import gdown, requests
 
           url = os.environ.get("GDRIVE_FOLDER_URL", "").strip()
           if not url:
               print("Secret GDRIVE_FOLDER_URL belum diset.", file=sys.stderr)
               sys.exit(1)
 
-          files = gdown.download_folder(
-              url,
-              skip_download=True,
-              quiet=True,
-          )
-          if not files:
-              print("Tidak ada file ditemukan di folder Drive.")
-              sys.exit(0)
+          m_folder = re.search(r"/folders/([a-zA-Z0-9_-]+)", url)
+          if not m_folder:
+              print(f"Format GDRIVE_FOLDER_URL tidak valid: {url}", file=sys.stderr)
+              sys.exit(1)
+          folder_id = m_folder.group(1)
 
-          pat = re.compile(r"^slowdnsxc-sc-fast31-rec-v(\d+)\.(\d+)\.(\d+).*\.zip$")
+          # Ambil daftar isi root folder saja (tidak masuk ke subfolder seperti history/)
+          list_url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
+          resp = requests.get(list_url, timeout=30)
+          resp.raise_for_status()
+
+          entry_pat = re.compile(
+              r'href="https://drive\.google\.com/file/d/([a-zA-Z0-9_-]+)/[^"]*"[^>]*>.*?class="flip-entry-title">([^<]+)</div>',
+              re.S,
+          )
+          zip_pat = re.compile(r"^slowdnsxc-sc-fast31-rec-v(\d+)\.(\d+)\.(\d+).*\.zip$")
+
           candidates = []
-          for f in files:
-              # Hanya ambil file di root folder (abaikan subfolder seperti history/)
-              rel = (getattr(f, "local_path", None) or getattr(f, "path", "")).replace("\\", "/")
-              if "/" in rel.strip("/"):
-                  continue
-              name = os.path.basename(rel)
-              m = pat.match(name)
+          for fid, raw_name in entry_pat.findall(resp.text):
+              name = html.unescape(raw_name.strip())
+              m = zip_pat.match(name)
               if m:
                   ver = tuple(int(x) for x in m.groups())
-                  candidates.append((ver, name, f.id))
+                  candidates.append((ver, name, fid))
 
           if not candidates:
               print("Tidak ada zip slowdnsxc-sc-fast31-rec-vX.Y.Z yang cocok di root folder.")
