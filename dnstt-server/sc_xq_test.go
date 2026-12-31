@@ -677,8 +677,15 @@ func TestSCXqUplink0x13SackWithData(t *testing.T) {
 }
 
 func TestSCXqUplinkOOOBurstAbove512(t *testing.T) {
-	sess := newTestSCXqSession()
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xf2
 	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
 	const total = 800
 	// Deliver chunks 1..total out of order while chunk 0 is delayed.
 	for i := 1; i <= total; i++ {
