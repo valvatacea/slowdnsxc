@@ -196,10 +196,11 @@ func TestSCXqDownlinkSackFormat(t *testing.T) {
 		t.Fatalf("DATA+SACK mismatch: ok=%v got=%x want=%x", ok, wireDataSack, wantDataSack)
 	}
 
-	// Even when more=true, piggybacked DATA+SACK must stay 0x03 (never 0x0b).
+	// When more=true, piggybacked DATA+SACK sets FlagMore (0x0b), matching orig pcap.
 	wireDataMore := encodeRawDownlinkFrame(1, true, 2, []byte{0x03}, true, 0, []byte{0xaa, 0xbb}, true)
-	if !bytes.Equal(wireDataMore, wantDataSack) {
-		t.Fatalf("DATA+SACK+more must omit FlagMore: got=%x want=%x", wireDataMore, wantDataSack)
+	wantDataMore := []byte{0x0b, 0x00, 0x01, 0x01, 0x00, 0x02, 0x03, 0x00, 0x00, 0xaa, 0xbb}
+	if !bytes.Equal(wireDataMore, wantDataMore) {
+		t.Fatalf("DATA+SACK+more must set FlagMore (0x0b): got=%x want=%x", wireDataMore, wantDataMore)
 	}
 }
 
@@ -457,5 +458,254 @@ func TestSCXqWaitForTXWakesOnClose(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatalf("waitForTX did not wake up after Close")
+	}
+}
+
+func TestSCXqMalformedSackDoesNotCorruptStream(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xd1
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Truncated/invalid 0x12 SACK frame with bmLen exceeding slice length.
+	badRaw := []byte{0x12, 0x00, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x01, 0xff}
+	n := sess.ingestUplinkRaw(badRaw, xq.Packet{Flags: 0x12, Data: []byte{0xde, 0xad}}, now)
+	if n != 0 {
+		t.Fatalf("expected 0 bytes ingested for malformed 0x12 SACK, got %d", n)
+	}
+	if sess.ep.Receiver.Buffered() != 0 || sess.rxBuf.Len() != 0 {
+		t.Fatalf("malformed 0x12 SACK corrupted receive buffer")
+	}
+}
+
+func TestSCXqRetransmitBackoffAndCap(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xd2
+	t0 := time.Now()
+	sess := newScXqSession(cid, t0)
+	defer sess.Close()
+
+	sess.mu.Lock()
+	sess.rto = 200 * time.Millisecond
+	sess.dlInflight = []scXqDLChunk{{idx: 1, data: []byte{0xaa}, sentAt: t0, resent: 2}}
+	if _, ok := sess.pickRetransmitLocked(t0.Add(300 * time.Millisecond)); ok {
+		sess.mu.Unlock()
+		t.Fatalf("expected backoff wait to suppress retransmit at 300ms for resent=2")
+	}
+	if _, ok := sess.pickRetransmitLocked(t0.Add(850 * time.Millisecond)); !ok {
+		sess.mu.Unlock()
+		t.Fatalf("expected retransmit after 800ms backoff for resent=2")
+	}
+	sess.dlInflight[0].resent = scXqMaxResent
+	if _, ok := sess.pickRetransmitLocked(t0.Add(10 * time.Second)); ok {
+		sess.mu.Unlock()
+		t.Fatalf("expected chunk at scXqMaxResent to be skipped")
+	}
+	sess.mu.Unlock()
+}
+
+func TestSCXqWaitForTXBroadcast(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xd3
+	sess := newScXqSession(cid, time.Now())
+	defer sess.Close()
+
+	done := make(chan bool, 3)
+	for i := 0; i < 3; i++ {
+		go func() {
+			done <- sess.waitForTX(500 * time.Millisecond)
+		}()
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := sess.Write([]byte{0x01, 0x02}); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if !<-done {
+			t.Fatalf("waiter %d timed out instead of waking on broadcast", i)
+		}
+	}
+}
+
+func TestSCXqNoSackForcedSplit(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xe1
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Create out-of-order uplink chunk so hasSack=true (4B SACK header+bm).
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 1, Ack: 0, Data: []byte{0x01}}, now)
+	sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 2, Ack: 2, Data: []byte{0x02}}, now)
+
+	chunk := bytes.Repeat([]byte{0x5a}, 50)
+	_, _ = sess.Write(chunk)
+
+	// maxWire=56 => availNoSack=51 (fits full 50B), availWithSack=47 (would force split).
+	_, wire, _, pending, _, ok := sess.buildDownlinkDetail(0, 0, 56, now)
+	if !ok {
+		t.Fatalf("expected downlink frame")
+	}
+	if wire[0]&scXqDLFlagSack != 0 {
+		t.Fatalf("expected SACK omitted to avoid splitting chunk, got flags=0x%02x", wire[0])
+	}
+	if pending != 0 || len(wire)-5 != len(chunk) {
+		t.Fatalf("expected full 50B chunk intact with 0 pending, got data=%d pending=%d", len(wire)-5, pending)
+	}
+}
+
+func TestSCXqRackAdaptiveAndKarn(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xe2
+	t0 := time.Now()
+	sess := newScXqSession(cid, t0)
+	defer sess.Close()
+
+	sess.mu.Lock()
+	// Karn: retransmitted chunk must not advance RACK reference timestamp/index.
+	sess.updateRTTLocked(scXqDLChunk{idx: 5, sentAt: t0.Add(100 * time.Millisecond), resent: 1}, t0.Add(200*time.Millisecond))
+	if sess.hasAckedIdx || !sess.lastAckedSentAt.IsZero() {
+		sess.mu.Unlock()
+		t.Fatalf("expected retransmitted chunk to be ignored by RACK reference")
+	}
+	// Adaptive rackWin uses rttvar when larger than srtt/4 and scXqRackReorder.
+	sess.hasAckedIdx = true
+	sess.maxAckedIdx = 10
+	sess.lastAckedSentAt = t0.Add(150 * time.Millisecond)
+	sess.srtt = 200 * time.Millisecond
+	sess.rttvar = 180 * time.Millisecond
+	sess.rto = 900 * time.Millisecond
+	sess.dlInflight = []scXqDLChunk{{idx: 9, data: []byte{0xaa}, sentAt: t0, resent: 0}}
+	if _, ok := sess.pickRetransmitLocked(t0.Add(150 * time.Millisecond)); ok {
+		sess.mu.Unlock()
+		t.Fatalf("expected rttvar=180ms to suppress premature RACK at 150ms")
+	}
+	if _, ok := sess.pickRetransmitLocked(t0.Add(340 * time.Millisecond)); !ok {
+		sess.mu.Unlock()
+		t.Fatalf("expected RACK after passing rttvar=180ms window")
+	}
+	sess.mu.Unlock()
+}
+
+func TestSCXqAckWrapAroundZero(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xe3
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	sess.mu.Lock()
+	sess.dlInflight = []scXqDLChunk{{idx: 65535, data: []byte{0x01}, sentAt: now}}
+	sess.ackDLChunksLocked(0, now.Add(50*time.Millisecond))
+	if len(sess.dlInflight) != 1 {
+		sess.mu.Unlock()
+		t.Fatalf("expected initial ack=0 before any client ACK to be ignored")
+	}
+	sess.ackDLChunksLocked(65535, now.Add(60*time.Millisecond))
+	sess.ackDLChunksLocked(0, now.Add(70*time.Millisecond))
+	if len(sess.dlInflight) != 0 {
+		sess.mu.Unlock()
+		t.Fatalf("expected wrapped ack=0 to ACK chunk 65535 after prior ACK, got %d inflight", len(sess.dlInflight))
+	}
+	sess.mu.Unlock()
+}
+
+func TestSCXqUplink0x13SackWithData(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xf1
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Seed inflight downlink chunk 10 so SACK bitmap clears it.
+	sess.mu.Lock()
+	sess.dlInflight = []scXqDLChunk{{idx: 10, data: []byte{0xaa}, sentAt: now}}
+	sess.mu.Unlock()
+
+	// 0x13 frame: ext=1, base=9, bmLen=1, sackBase=10, bm=0x01 (ACKs chunk 10),
+	// followed by uplink chunk idx=0 with payload "HI".
+	raw := []byte{0x13, 0x00, 0x01, 0x00, 0x09, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00, 'H', 'I'}
+	n := sess.ingestUplinkRaw(raw, xq.Packet{Flags: 0x13, Ext: 1, Base: 9}, now.Add(50*time.Millisecond))
+	if n != 2 {
+		t.Fatalf("expected 2 bytes ingested from 0x13 packet, got %d", n)
+	}
+	sess.mu.Lock()
+	infl := len(sess.dlInflight)
+	got := sess.rxBuf.String()
+	sess.mu.Unlock()
+	if infl != 0 {
+		t.Fatalf("expected downlink chunk 10 SACKed, got %d inflight", infl)
+	}
+	if got != "HI" {
+		t.Fatalf("expected rxBuf=%q, got %q", "HI", got)
+	}
+
+	// Out-of-order 0x11 chunk 1 after 0x13 chunk 0 must drain cleanly.
+	n2 := sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 2, Base: 9, Ack: 1, Data: []byte{'!'}}, now.Add(60*time.Millisecond))
+	if n2 != 1 {
+		t.Fatalf("expected 1 byte drained for chunk 1 after 0x13 chunk 0, got %d", n2)
+	}
+}
+
+func TestSCXqUplinkOOOBurstAbove512(t *testing.T) {
+	sess := newTestSCXqSession()
+	now := time.Now()
+	const total = 800
+	// Deliver chunks 1..total out of order while chunk 0 is delayed.
+	for i := 1; i <= total; i++ {
+		n := sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: uint16(i), Base: 0, Ack: uint16(i), Data: []byte{'x'}}, now.Add(time.Duration(i)*time.Microsecond))
+		if n != 0 {
+			t.Fatalf("expected 0 drained before chunk 0 arrives (idx=%d), got %d", i, n)
+		}
+	}
+	sess.mu.Lock()
+	seenLen := len(sess.seenChunks)
+	sess.mu.Unlock()
+	if seenLen != total {
+		t.Fatalf("expected all %d OOO chunks buffered without silent drop, got %d", total, seenLen)
+	}
+	// Now deliver chunk 0 and ensure the entire burst drains contiguously.
+	n := sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: total + 1, Base: 0, Ack: 0, Data: []byte{'x'}}, now.Add(time.Millisecond))
+	if n != total+1 {
+		t.Fatalf("expected %d bytes drained once chunk 0 arrives, got %d", total+1, n)
+	}
+	sess.mu.Lock()
+	rem := len(sess.seenChunks)
+	nxt := sess.nextChunkIdx
+	sess.mu.Unlock()
+	if rem != 0 {
+		t.Fatalf("expected 0 OOO chunks remaining, got %d", rem)
+	}
+	if nxt != total+1 {
+		t.Fatalf("expected nextChunkIdx=%d, got %d", total+1, nxt)
 	}
 }

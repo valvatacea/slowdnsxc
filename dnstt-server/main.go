@@ -655,13 +655,22 @@ func recvLoop(domain dns.Name, dnsConn net.PacketConn, ttConn *turbotunnel.Queue
 		// Jalur yang OFF: NXDOMAIN tanpa sesi KCP (hemat CPU).
 		size := requesterPayloadSize(&query)
 		route := scQueryRoute(&query, domain)
+		var xqDupKey uint64
+		if scXqCfg.enabled && route != scRouteRefused && resp != nil && resp.Rcode() == dns.RcodeNoError && scXqIsLabel0Query(&query, domain) && len(payload) >= 8 {
+			var handled bool
+			if xqDupKey, handled = scDupCheck(pkt, &query, dnsConn, addr, size); handled {
+				continue
+			}
+		}
 		if route == scRouteRefused {
 			if resp != nil && resp.Rcode() == dns.RcodeNoError {
 				resp.Flags |= dns.RcodeNameError
 			}
 			payload = nil
-		} else if scXqHandleQuery(dnsConn, addr, &query, resp, domain, payload, size) { // sc-fast31
+		} else if scXqHandleQuery(dnsConn, addr, &query, resp, domain, payload, size, xqDupKey) { // sc-fast31
 			continue
+		} else {
+			scDupForget(xqDupKey)
 		}
 		// Extract the ClientID from the payload.
 		var clientID turbotunnel.ClientID
