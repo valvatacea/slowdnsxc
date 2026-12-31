@@ -592,7 +592,7 @@ func TestSCXqRackAdaptiveAndKarn(t *testing.T) {
 	// Adaptive rackWin uses rttvar when larger than srtt/4 and scXqRackReorder.
 	sess.hasAckedIdx = true
 	sess.maxAckedIdx = 10
-	sess.lastAckedSentAt = t0.Add(150 * time.Millisecond)
+	sess.lastAckedSentAt = t0.Add(190 * time.Millisecond)
 	sess.srtt = 200 * time.Millisecond
 	sess.rttvar = 180 * time.Millisecond
 	sess.rto = 900 * time.Millisecond
