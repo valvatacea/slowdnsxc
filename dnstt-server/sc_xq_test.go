@@ -716,3 +716,44 @@ func TestSCXqUplinkOOOBurstAbove512(t *testing.T) {
 		t.Fatalf("expected nextChunkIdx=%d, got %d", total+1, nxt)
 	}
 }
+
+func TestSCXqWideSackBitmap(t *testing.T) {
+	oldCfg := scXqCfg
+	defer func() { scXqCfg = oldCfg }()
+	scXqCfg = scXqConfig{enabled: true, window: 512, dlMask: "raw"}
+
+	var cid turbotunnel.ClientID
+	cid[0] = 0xf3
+	now := time.Now()
+	sess := newScXqSession(cid, now)
+	defer sess.Close()
+
+	// Deliver chunk 1000 while chunk 0 is missing so offset exceeds 256 bits.
+	n := sess.ingestUplink(xq.Packet{Flags: 0x11, Ext: 1, Base: 0, Ack: 1000, Data: []byte{'z'}}, now)
+	if n != 0 {
+		t.Fatalf("expected 0 drained before chunk 0, got %d", n)
+	}
+
+	sess.mu.Lock()
+	wire, _, _, ok := sess.buildRawDownlinkLocked(178, now)
+	sess.mu.Unlock()
+	if !ok {
+		t.Fatalf("expected SACK frame to be built")
+	}
+	if len(wire) > 178 {
+		t.Fatalf("expected wire len <= 178, got %d", len(wire))
+	}
+	// ack=0, sackBase=1, off=999 -> byte 124 bit 7 (0x80), bmLen=125.
+	if wire[0] != scXqDLFlagSack {
+		t.Fatalf("expected flag 0x%02x, got 0x%02x", scXqDLFlagSack, wire[0])
+	}
+	if wire[3] != 125 {
+		t.Fatalf("expected bmLen=125, got %d", wire[3])
+	}
+	if wire[4] != 0x00 || wire[5] != 0x01 {
+		t.Fatalf("expected sackBase=1, got %d", uint16(wire[4])<<8|uint16(wire[5]))
+	}
+	if wire[6+124] != 0x80 {
+		t.Fatalf("expected bitmap byte 124 == 0x80, got 0x%02x", wire[6+124])
+	}
+}

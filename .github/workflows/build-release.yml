@@ -105,7 +105,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "stable"
+          check-latest: true
 
       - name: Build client binary (CGO_ENABLED=0, tanpa app lock key)
         env:

@@ -39,7 +39,7 @@ const (
 	scXqTLPMinWait     = 120 * time.Millisecond
 	scXqMaxDLChunkData = 170 // 5B header + 170B payload = 175B wire (pcap-verified 0x09 frames)
 	scXqMinDLChunkData = 16
-	scXqMaxSackBytes   = 32
+	scXqMaxSackBytes   = 255
 )
 
 type scXqConfig struct {
